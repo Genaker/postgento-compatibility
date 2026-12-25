@@ -20,6 +20,7 @@ use Magento\Framework\DB\ExpressionConverter;
 use Magento\Framework\DB\Ddl\Table;
 use Magento\Framework\DB\Ddl\Trigger;
 use Magento\Framework\DB\LoggerInterface;
+use Magento\Framework\DB\Profiler;
 use Magento\Framework\DB\Query\Generator as QueryGenerator;
 use Magento\Framework\DB\Select;
 use Magento\Framework\Setup\SchemaListener;
@@ -351,6 +352,9 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
             $repaired = $this->repair($sqlString, $bind, $e->getMessage());
             if ($repaired !== null) {
                 return $this->query(...$repaired);
+            }
+            if ($this->_profiler instanceof Profiler) {
+                $this->_profiler->queryEndLast();
             }
             $mapped = $this->exceptionMapper->map($e);
             $this->logQueryFailure($sqlString, $mapped);
