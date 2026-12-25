@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- SQL is easier to compare in one line
+
 namespace Morozov\PgCompat\Test\Unit\DB\Dialect;
 
 use Magento\Framework\DB\Adapter\AdapterInterface;
@@ -11,6 +13,9 @@ use PHPUnit\Framework\TestCase;
 
 class IndexDefinitionBuilderTest extends TestCase
 {
+    /**
+     * @var IndexDefinitionBuilder
+     */
     private IndexDefinitionBuilder $builder;
 
     protected function setUp(): void
@@ -75,15 +80,19 @@ class IndexDefinitionBuilderTest extends TestCase
         $this->assertNull($result['inline']);
     }
 
-    public function testFulltextIndexIsDroppedEntirely(): void
+    public function testFulltextIndexBecomesTextSearchIndex(): void
     {
         $result = $this->builder->build('my_table', [
             'TYPE' => AdapterInterface::INDEX_TYPE_FULLTEXT,
+            'INDEX_NAME' => 'FTI_D',
             'COLUMNS' => [['NAME' => 'description']],
         ]);
 
         $this->assertNull($result['inline']);
-        $this->assertNull($result['deferred']);
+        $this->assertSame(
+            'CREATE INDEX IF NOT EXISTS "my_table_FTI_D" ON "my_table" USING gin (("description"::text) gin_trgm_ops) WITH (gin_pending_list_limit = 1024)',
+            $result['deferred']
+        );
     }
 
     public function testIndexWithNoColumnsProducesNothing(): void

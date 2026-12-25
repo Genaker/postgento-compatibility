@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace Morozov\PgCompat\Test\Unit\DB;
 
 use Morozov\PgCompat\DB\DbEngine;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class DbEngineTest extends TestCase
 {
-    /**
-     * @dataProvider configProvider
-     */
+    #[DataProvider('configProvider')]
     public function testIsPostgres(array $config, bool $expected): void
     {
         $this->assertSame($expected, DbEngine::isPostgres($config));

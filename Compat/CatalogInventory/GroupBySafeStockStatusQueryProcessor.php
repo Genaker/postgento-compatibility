@@ -7,6 +7,7 @@ namespace Morozov\PgCompat\Compat\CatalogInventory;
 use Magento\CatalogInventory\Model\ResourceModel\Indexer\Stock\QueryProcessorInterface;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Select;
+use Morozov\PgCompat\DB\Adapter\PostgresAdapterInterface;
 use Zend_Db_Expr;
 
 /**
@@ -31,13 +32,22 @@ use Zend_Db_Expr;
  */
 class GroupBySafeStockStatusQueryProcessor implements QueryProcessorInterface
 {
+    /**
+     * @param ResourceConnection $resourceConnection
+     */
     public function __construct(private readonly ResourceConnection $resourceConnection)
     {
     }
 
+    /**
+     * @inheritdoc
+     */
     public function processQuery(Select $select, $entityIds = null, $usePrimaryTable = false)
     {
         $connection = $this->resourceConnection->getConnection();
+        if (!$connection instanceof PostgresAdapterInterface) {
+            return $select;
+        }
         $columns = $select->getPart(Select::COLUMNS);
         foreach ($columns as &$column) {
             if (($column[2] ?? null) === 'qty') {

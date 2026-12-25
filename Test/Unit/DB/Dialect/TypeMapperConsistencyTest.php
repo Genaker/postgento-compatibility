@@ -6,6 +6,7 @@ namespace Morozov\PgCompat\Test\Unit\DB\Dialect;
 
 use Magento\Framework\DB\Ddl\Table;
 use Morozov\PgCompat\DB\Dialect\TypeMapper;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -21,6 +22,9 @@ use PHPUnit\Framework\TestCase;
  */
 class TypeMapperConsistencyTest extends TestCase
 {
+    /**
+     * @var TypeMapper
+     */
     private TypeMapper $types;
 
     protected function setUp(): void
@@ -28,9 +32,7 @@ class TypeMapperConsistencyTest extends TestCase
         $this->types = new TypeMapper();
     }
 
-    /**
-     * @dataProvider ddlVsDeclarativeProvider
-     */
+    #[DataProvider('ddlVsDeclarativeProvider')]
     public function testDdlAndDeclarativeAgreeOnBareType(
         string $ddlType,
         string $declarativeType,
@@ -68,9 +70,7 @@ class TypeMapperConsistencyTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider declarativeVsKeywordProvider
-     */
+    #[DataProvider('declarativeVsKeywordProvider')]
     public function testDeclarativeAndKeywordRegexAgree(
         string $declarativeType,
         string $mysqlKeyword,

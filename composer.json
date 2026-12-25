@@ -1,16 +1,22 @@
 {
-    "name": "genaker/module-postgento",
-    "description": "PostgreSQL adapter for Magento Open Source and Mage-OS",
+    "name": "genaker/postgento-compatibility",
+    "description": "PostgreSQL adapter for PostGento, Magento on PostgreSQL",
     "type": "magento2-module",
     "license": "Apache-2.0",
     "require": {
         "php": ">=8.2",
+        "ext-pdo_pgsql": "*",
         "magento/framework": "*"
     },
     "autoload": {
-        "files": ["registration.php"],
+        "files": [
+            "registration.php"
+        ],
         "psr-4": {
             "Morozov\\PgCompat\\": ""
         }
+    },
+    "replace": {
+        "genaker/module-postgento": "*"
     }
 }

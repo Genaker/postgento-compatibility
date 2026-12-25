@@ -1,11 +1,13 @@
 <?xml version="1.0"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
-    <preference for="Magento\Framework\App\ResourceConnection\ConnectionAdapterInterface"
-                type="Morozov\PgCompat\DB\ConnectionAdapter"/>
-    <preference for="Magento\Framework\DB\Adapter\Pdo\Mysql"
-                type="Morozov\PgCompat\DB\Adapter\Pdo\MysqlCompat"/>
+    <preference for="Magento\Framework\App\ResourceConnection\ConnectionFactory"
+                type="Morozov\PgCompat\DB\ConnectionFactory"/>
+    <preference for="Magento\Framework\Model\ResourceModel\Type\Db\ConnectionFactory"
+                type="Morozov\PgCompat\DB\ConnectionFactory"/>
     <preference for="Magento\Framework\DB\Platform\Quote" type="Morozov\PgCompat\DB\PostgresQuote"/>
+    <preference for="Magento\Framework\DB\Logger\QueryAnalyzerInterface"
+                type="Morozov\PgCompat\DB\Logger\QueryPlanAnalyzer"/>
     <preference for="Magento\Framework\Setup\Declaration\Schema\Db\DbSchemaWriterInterface"
                 type="Morozov\PgCompat\DB\Setup\DelegatingDbSchemaWriter"/>
     <preference for="Magento\Framework\Setup\Declaration\Schema\Db\DbSchemaReaderInterface"
@@ -14,10 +16,27 @@
                 type="Morozov\PgCompat\DB\Setup\DefinitionAggregator"/>
     <preference for="Magento\Framework\DB\Adapter\SqlVersionProvider"
                 type="Morozov\PgCompat\DB\SqlVersionProvider"/>
-    <preference for="Magento\SalesSequence\Model\Sequence" type="Morozov\PgCompat\DB\Model\Sequence"/>
-    <preference for="Magento\Framework\Lock\Backend\Database" type="Magento\Framework\Lock\Backend\Cache"/>
+    <preference for="Magento\Framework\Setup\Declaration\Schema\Comparator"
+                type="Morozov\PgCompat\DB\Setup\Comparator"/>
+    <preference for="Magento\Framework\DB\Ddl\Sequence" type="Morozov\PgCompat\DB\Ddl\Sequence"/>
     <preference for="Magento\AsynchronousOperations\Model\BulkStatus\CalculatedStatusSql"
                 type="Morozov\PgCompat\Compat\AsynchronousOperations\Model\BulkStatus\CalculatedStatusSql"/>
+
+    <type name="Magento\Catalog\Model\ResourceModel\Product">
+        <plugin name="pgcompat_ignore_trailing_spaces_in_sku"
+                type="Morozov\PgCompat\Compat\Catalog\IgnoreTrailingSpacesInSku"/>
+    </type>
+
+    <type name="Magento\Customer\Model\ResourceModel\Grid\Collection">
+        <plugin name="pgcompat_search_customers_by_index" type="Morozov\PgCompat\Compat\Customer\SearchCustomersByIndex"/>
+    </type>
+
+    <type name="Magento\Eav\Model\ResourceModel\Helper">
+        <plugin name="pgcompat_read_values_as_text" type="Morozov\PgCompat\Compat\Eav\ReadValuesAsText"/>
+    </type>
+    <type name="Magento\MysqlMq\Model\ResourceModel\Queue">
+        <plugin name="pgcompat_save_messages_one_by_one" type="Morozov\PgCompat\Compat\MysqlMq\SaveMessagesOneByOne"/>
+    </type>
 
     <!--
         Dedicated log channel, separate from system.log/exception.log: every query that
@@ -41,6 +60,21 @@
             </argument>
         </arguments>
     </virtualType>
+    <!--
+        Tables that the admin shows as lists sorted by any column, named by the end of their name. Their indexes end
+        with the primary key, see DB\Dialect\IndexOrder. Another module adds its tables here; run setup:upgrade then.
+    -->
+    <type name="Morozov\PgCompat\DB\Dialect\ListTables">
+        <arguments>
+            <argument name="endings" xsi:type="array">
+                <item name="grid" xsi:type="string">_grid</item>
+                <item name="grid_flat" xsi:type="string">_grid_flat</item>
+            </argument>
+        </arguments>
+    </type>
+    <!-- Both follow one connection, so every adapter needs its own. -->
+    <type name="Morozov\PgCompat\DB\Connection\StatementGuard" shared="false"/>
+    <type name="Morozov\PgCompat\DB\Connection\PlanCache" shared="false"/>
     <type name="Morozov\PgCompat\DB\Adapter\Pdo\Postgres">
         <arguments>
             <argument name="sqlLogger" xsi:type="object">Morozov\PgCompat\Logger\Logger</argument>
@@ -80,6 +114,9 @@
                 <item name="inventoryProductPriceIndexFilter" xsi:type="object">Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeProductPriceIndexFilter</item>
             </argument>
         </arguments>
+    </type>
+    <type name="Magento\Reports\Model\ResourceModel\Helper">
+        <plugin name="pgcompat_rank" type="Morozov\PgCompat\Compat\Reports\RankWithWindowFunction"/>
     </type>
     <type name="Magento\SalesRule\Model\ResourceModel\Rule">
         <plugin name="pgCompatGroupBySafeActiveAttributes" type="Morozov\PgCompat\Compat\SalesRule\ActiveAttributesGroupByPlugin"/>
@@ -177,6 +214,35 @@
                 <item name="primary" xsi:type="object">Magento\Framework\Setup\Declaration\Schema\Db\MySQL\Definition\Constraints\Internal</item>
                 <item name="constraint" xsi:type="object">Magento\Framework\Setup\Declaration\Schema\Db\MySQL\Definition\Constraints\Internal</item>
                 <item name="reference" xsi:type="object">Magento\Framework\Setup\Declaration\Schema\Db\MySQL\Definition\Constraints\ForeignKey</item>
+            </argument>
+        </arguments>
+    </type>
+
+    <type name="Magento\Framework\Setup\Declaration\Schema\Diff\TableDiff">
+        <plugin name="pgcompat_declared_names" type="Morozov\PgCompat\Compat\Setup\UseDeclaredNames"/>
+    </type>
+
+    <!-- MySQL-only session settings that have no Postgres equivalent. -->
+    <type name="Magento\Framework\Indexer\BatchSizeManagement">
+        <plugin name="pgcompat_skip_batch_size" type="Morozov\PgCompat\Compat\Framework\SkipMemoryTableBatchSize"/>
+    </type>
+    <type name="Magento\Catalog\Model\ResourceModel\MaxHeapTableSizeProcessor">
+        <plugin name="pgcompat_skip_max_heap" type="Morozov\PgCompat\Compat\Catalog\SkipMaxHeapTableSize"/>
+    </type>
+    <type name="Magento\ImportExport\Model\ResourceModel\Helper">
+        <plugin name="pgcompat_max_data_size" type="Morozov\PgCompat\Compat\ImportExport\MaxDataSize"/>
+    </type>
+    <type name="Magento\Setup\Model\FixtureGenerator\AutoIncrement">
+        <plugin name="pgcompat_identity_increment" type="Morozov\PgCompat\Compat\Setup\IdentityIncrement"/>
+    </type>
+    <type name="Magento\Setup\Model\FixtureGenerator\SqlCollector">
+        <plugin name="pgcompat_read_collected_inserts" type="Morozov\PgCompat\Compat\Setup\ReadCollectedInserts"/>
+    </type>
+    <type name="Magento\Framework\Console\CommandListInterface">
+        <arguments>
+            <argument name="commands" xsi:type="array">
+                <item name="postgento_migrate" xsi:type="object">Morozov\PgCompat\Console\Command\MigrateCommand\Proxy</item>
+                <item name="postgento_maintenance" xsi:type="object">Morozov\PgCompat\Console\Command\MaintenanceCommand\Proxy</item>
             </argument>
         </arguments>
     </type>

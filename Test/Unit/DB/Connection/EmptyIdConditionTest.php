@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace Morozov\PgCompat\Test\Unit\DB\Connection;
 
 use Morozov\PgCompat\DB\Connection\EmptyIdCondition;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class EmptyIdConditionTest extends TestCase
 {
+    /**
+     * @var EmptyIdCondition
+     */
     private EmptyIdCondition $emptyId;
 
     protected function setUp(): void
@@ -16,9 +20,7 @@ class EmptyIdConditionTest extends TestCase
         $this->emptyId = new EmptyIdCondition();
     }
 
-    /**
-     * @dataProvider idFieldProvider
-     */
+    #[DataProvider('idFieldProvider')]
     public function testIsIdField(string $fieldName, bool $expected): void
     {
         $this->assertSame($expected, $this->emptyId->isIdField($fieldName));
@@ -45,6 +47,12 @@ class EmptyIdConditionTest extends TestCase
         $this->assertSame(0, $this->emptyId->coerceEqOrGt('entity_id', ''));
         $this->assertSame(0, $this->emptyId->coerceEqOrGt('"e"."product_id"', ''));
         $this->assertSame(0, $this->emptyId->coerceEqOrGt('"quote"."entity_id"=?', ''));
+    }
+
+    public function testEmptyIdAmongOthersBecomesZero(): void
+    {
+        $this->assertSame(['10', 0], $this->emptyId->coerceEqOrGt('rate_id IN (?)', ['10', '']));
+        $this->assertSame(['a', ''], $this->emptyId->coerceEqOrGt('sku IN (?)', ['a', '']));
     }
 
     public function testCoerceLeavesNonEmptyAndNonIdAlone(): void

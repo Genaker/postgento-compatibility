@@ -19,15 +19,20 @@ use Magento\Framework\ObjectManagerInterface;
  */
 class PostgresFactory
 {
+    /**
+     * @param ObjectManagerInterface $objectManager
+     */
     public function __construct(private readonly ObjectManagerInterface $objectManager)
     {
     }
 
     /**
+     * Create the adapter
+     *
      * @param string $className
      * @param array $config
      * @param LoggerInterface|null $logger
-     * @param SelectFactory|null $selectFactory
+     * @param SelectFactory|null $selectFactory Not used: the adapter needs selects that follow Postgres rules
      * @return AdapterInterface
      */
     public function create(
@@ -44,9 +49,6 @@ class PostgresFactory
         $arguments = ['config' => $config];
         if ($logger) {
             $arguments['logger'] = $logger;
-        }
-        if ($selectFactory) {
-            $arguments['selectFactory'] = $selectFactory;
         }
         return $this->objectManager->create($className, $arguments);
     }

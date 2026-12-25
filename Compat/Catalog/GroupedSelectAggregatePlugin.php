@@ -6,6 +6,7 @@ namespace Morozov\PgCompat\Compat\Catalog;
 
 use Magento\ConfigurableProduct\Model\ResourceModel\Product\Type\Configurable\Product\Collection;
 use Magento\Framework\DB\Select;
+use Morozov\PgCompat\DB\Adapter\PostgresAdapterInterface;
 
 /**
  * CatalogRuleConfigurable::beforeLoad adds catalog_rule_price during load(), after
@@ -14,14 +15,25 @@ use Magento\Framework\DB\Select;
  */
 class GroupedSelectAggregatePlugin
 {
+    /**
+     * @param GroupedColumnAggregator $aggregator
+     */
     public function __construct(private readonly GroupedColumnAggregator $aggregator)
     {
     }
 
+    /**
+     * Aggregate the ungrouped columns of a grouped collection
+     *
+     * @param Collection $subject
+     * @param mixed $printQuery
+     * @param mixed $logQuery
+     * @return array
+     */
     public function beforeLoad(Collection $subject, $printQuery = false, $logQuery = false): array
     {
         $select = $subject->getSelect();
-        if ($select->getPart(Select::GROUP)) {
+        if ($subject->getConnection() instanceof PostgresAdapterInterface && $select->getPart(Select::GROUP)) {
             $select->setPart(Select::COLUMNS, $this->aggregator->wrap($select->getPart(Select::COLUMNS)));
         }
         return [$printQuery, $logQuery];

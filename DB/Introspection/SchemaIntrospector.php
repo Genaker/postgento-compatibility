@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Morozov\PgCompat\DB\Introspection;
 
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Morozov\PgCompat\DB\Dialect\CaseInsensitiveColumns;
+use Morozov\PgCompat\DB\Dialect\KeyEnding;
+use Morozov\PgCompat\DB\Dialect\NameResolver;
 use Morozov\PgCompat\DB\Dialect\TypeMapper;
+use Morozov\PgCompat\DB\Dialect\TextSearchIndex;
 
 /**
  * Builds the pg_catalog/information_schema queries behind describeTable()/
@@ -17,12 +21,26 @@ use Morozov\PgCompat\DB\Dialect\TypeMapper;
  * caching plumbing has to stay on the adapter) - this class is where the actual
  * catalog-query construction and row-to-Magento-shape mapping lives.
  */
-final class SchemaIntrospector
+class SchemaIntrospector
 {
-    public function __construct(private readonly TypeMapper $types)
-    {
+    /**
+     * @param TypeMapper $types
+     * @param NameResolver $names
+     */
+    public function __construct(
+        private readonly TypeMapper $types,
+        private readonly NameResolver $names
+    ) {
     }
 
+    /**
+     * Get the condition for a schema, temporary tables included
+     *
+     * @param AdapterInterface $adapter
+     * @param string $nspAlias
+     * @param string $schemaName
+     * @return string
+     */
     public function schemaPredicate(AdapterInterface $adapter, string $nspAlias, string $schemaName): string
     {
         return sprintf(
@@ -33,6 +51,14 @@ final class SchemaIntrospector
         );
     }
 
+    /**
+     * Check whether a table exists
+     *
+     * @param AdapterInterface $adapter
+     * @param string $tableName
+     * @param string $schemaName
+     * @return bool
+     */
     public function tableExists(AdapterInterface $adapter, string $tableName, string $schemaName): bool
     {
         $sql = sprintf(
@@ -46,6 +72,14 @@ final class SchemaIntrospector
         return (bool) $adapter->fetchOne($sql);
     }
 
+    /**
+     * Describe the columns of a table
+     *
+     * @param AdapterInterface $adapter
+     * @param string $tableName
+     * @param string $schemaName
+     * @return array
+     */
     public function describeColumns(AdapterInterface $adapter, string $tableName, string $schemaName): array
     {
         $sql = "
@@ -60,8 +94,9 @@ final class SchemaIntrospector
                 a.attnotnull AS notnull,
                 a.attlen AS length,
                 a.attidentity AS identity,
+                col_description(a.attrelid, a.attnum) AS comment,
                 co.contype,
-                array_to_string(co.conkey, ',') AS conkey
+                array_position(co.conkey, a.attnum) AS primary_position
             FROM pg_attribute a
             JOIN pg_class c ON a.attrelid = c.oid
             JOIN pg_namespace n ON c.relnamespace = n.oid
@@ -75,11 +110,22 @@ final class SchemaIntrospector
         ";
         $desc = [];
         foreach ($adapter->fetchAll($sql) as $row) {
-            $length = null;
+            if ($row['type'] === 'citext') {
+                $row['type'] = 'varchar';
+                $row['complete_type'] = str_replace(
+                    'varchar',
+                    'character varying',
+                    CaseInsensitiveColumns::declaredType($row['comment'] ?? null)
+                );
+            }
+            $length = $precision = $scale = null;
             if (preg_match('/character(?: varying)?\((\d+)\)/', (string) $row['complete_type'], $m)) {
                 $length = (int) $m[1];
             }
-            $default = $row['default_value'];
+            if (preg_match('/^numeric\((\d+),(\d+)\)$/', (string) $row['complete_type'], $m)) {
+                [$precision, $scale] = [(int) $m[1], (int) $m[2]];
+            }
+            $default = TypeMapper::declaredDefault($row['default_value']);
             if (is_string($default) && preg_match("/^'(.*)'::/", $default, $m)) {
                 $default = $m[1];
             }
@@ -95,42 +141,68 @@ final class SchemaIntrospector
                 'DEFAULT' => $identity ? null : $default,
                 'NULLABLE' => !in_array($row['notnull'], [true, 't', '1', 1, 'true'], true),
                 'LENGTH' => $length,
-                'SCALE' => null,
-                'PRECISION' => null,
+                'SCALE' => $scale,
+                'PRECISION' => $precision,
                 'UNSIGNED' => null,
                 'PRIMARY' => $row['contype'] === 'p',
-                'PRIMARY_POSITION' => $row['contype'] === 'p' ? 1 : null,
+                'PRIMARY_POSITION' => $row['contype'] === 'p' ? (int) ($row['primary_position'] ?? 1) : null,
                 'IDENTITY' => $identity,
             ];
         }
         return $desc;
     }
 
+    /**
+     * Get the indexes of a table
+     *
+     * @param AdapterInterface $adapter
+     * @param string $tableName
+     * @param string $schemaName
+     * @return array
+     */
     public function indexList(AdapterInterface $adapter, string $tableName, string $schemaName): array
     {
         $ddl = [];
+        $isTextSearch = TextSearchIndex::detectSql();
+        $indexedColumn = TextSearchIndex::columnNameSql();
+        // Columns of the primary key that the module added to an index of a list table are not shown.
+        $added = KeyEnding::countSql('i.oid');
         $sql = "
             SELECT
                 i.relname AS key_name,
                 CASE WHEN ix.indisprimary THEN 'primary'
                      WHEN ix.indisunique THEN 'unique'
+                     WHEN {$isTextSearch} THEN 'fulltext'
                      ELSE 'index' END AS index_type,
-                a.attname AS column_name
+                CASE WHEN EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.oid AND c.contype IN ('p', 'u'))
+                     THEN 1 ELSE 0 END AS is_constraint,
+                COALESCE(a.attname, {$indexedColumn}) AS column_name
             FROM pg_class t
             JOIN pg_namespace n ON n.oid = t.relnamespace
             JOIN pg_index ix ON t.oid = ix.indrelid
             JOIN pg_class i ON i.oid = ix.indexrelid
             JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
-            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+            LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = NULLIF(k.attnum, 0)
             WHERE t.relkind = 'r'
               AND t.relname = {$adapter->quote($tableName)}
               AND {$this->schemaPredicate($adapter, 'n', $schemaName)}
-              AND k.attnum > 0
+              AND (k.attnum > 0 OR {$isTextSearch})
+              AND k.ord <= ix.indnatts - {$added}
             ORDER BY i.relname, k.ord
         ";
-        foreach ($adapter->fetchAll($sql) as $row) {
+        $rows = $adapter->fetchAll($sql);
+        $columns = [];
+        foreach ($rows as $row) {
+            $columns[$row['key_name']][] = $row['column_name'];
+        }
+        foreach ($rows as $row) {
             $indexType = $row['index_type'];
-            $keyName = $indexType === 'primary' ? 'PRIMARY' : $row['key_name'];
+            $keyName = $indexType === 'primary' ? 'PRIMARY' : $this->names->indexName(
+                $row['key_name'],
+                $tableName,
+                $columns[$row['key_name']],
+                $indexType
+            );
             $upper = strtoupper($keyName);
             if (isset($ddl[$upper])) {
                 $ddl[$upper]['COLUMNS_LIST'][] = $row['column_name'];
@@ -140,9 +212,11 @@ final class SchemaIntrospector
                     'SCHEMA_NAME' => $schemaName,
                     'TABLE_NAME' => $tableName,
                     'KEY_NAME' => $keyName,
+                    'RELATION_NAME' => $row['key_name'],
+                    'IS_CONSTRAINT' => (bool) $row['is_constraint'],
                     'COLUMNS_LIST' => [$row['column_name']],
                     'INDEX_TYPE' => $indexType,
-                    'INDEX_METHOD' => 'BTREE',
+                    'INDEX_METHOD' => $indexType === 'fulltext' ? 'FULLTEXT' : 'BTREE',
                     'type' => $indexType,
                     'fields' => [$row['column_name']],
                 ];
@@ -151,26 +225,17 @@ final class SchemaIntrospector
         return $ddl;
     }
 
+    /**
+     * Get the foreign keys of a table
+     *
+     * @param AdapterInterface $adapter
+     * @param string $tableName
+     * @param string $schemaName
+     * @return array
+     */
     public function foreignKeys(AdapterInterface $adapter, string $tableName, string $schemaName): array
     {
-        $sql = "
-            SELECT
-                tc.constraint_name,
-                kcu.column_name,
-                ccu.table_name AS foreign_table,
-                ccu.column_name AS foreign_column,
-                rc.delete_rule
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-            JOIN information_schema.referential_constraints rc
-              ON rc.constraint_name = tc.constraint_name AND rc.constraint_schema = tc.table_schema
-            WHERE tc.constraint_type = 'FOREIGN KEY'
-              AND tc.table_name = {$adapter->quote($tableName)}
-              AND tc.table_schema = {$adapter->quote($schemaName)}
-        ";
+        $sql = ForeignKeyQuery::sql($adapter->quote($tableName), $adapter->quote($schemaName));
         $ddl = [];
         foreach ($adapter->fetchAll($sql) as $row) {
             $ddl[strtoupper($row['constraint_name'])] = [

@@ -12,8 +12,16 @@ use Magento\Framework\Exception\LocalizedException;
  * Magento Select → Postgres UPDATE … FROM / DELETE … ctid SQL.
  * Returns SQL only; the adapter still runs query() when Magento expects execution.
  */
-final class SelectWriteSql
+class SelectWriteSql
 {
+    /**
+     * Build UPDATE with the joins of a select
+     *
+     * @param AdapterInterface $adapter
+     * @param Select $select
+     * @param mixed $table
+     * @return string
+     */
     public function updateFromSelect(AdapterInterface $adapter, Select $select, $table): string
     {
         if (!is_array($table)) {
@@ -73,6 +81,14 @@ final class SelectWriteSql
         return $query;
     }
 
+    /**
+     * Build DELETE with the joins of a select
+     *
+     * @param AdapterInterface $adapter
+     * @param Select $select
+     * @param mixed $table
+     * @return string
+     */
     public function deleteFromSelect(AdapterInterface $adapter, Select $select, $table): string
     {
         $correlation = null;

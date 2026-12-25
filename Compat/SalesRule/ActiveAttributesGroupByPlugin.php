@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Morozov\PgCompat\Compat\SalesRule;
 
 use Magento\SalesRule\Model\ResourceModel\Rule;
+use Morozov\PgCompat\DB\Adapter\PostgresAdapterInterface;
 
 /**
  * Fixes: app/code/Magento/SalesRule/Model/ResourceModel/Rule.php,
@@ -28,9 +29,19 @@ use Magento\SalesRule\Model\ResourceModel\Rule;
  */
 class ActiveAttributesGroupByPlugin
 {
+    /**
+     * Get the attributes of active rules without columns outside of GROUP BY
+     *
+     * @param Rule $subject
+     * @param callable $proceed
+     * @return array
+     */
     public function aroundGetActiveAttributes(Rule $subject, callable $proceed): array
     {
         $connection = $subject->getConnection();
+        if (!$connection instanceof PostgresAdapterInterface) {
+            return $proceed();
+        }
         $subSelect = $connection->select();
         $subSelect->from($subject->getTable('salesrule_product_attribute'), ['attribute_id'])
             ->group('attribute_id');

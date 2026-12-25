@@ -1,0 +1,14 @@
+name: Tests in PostGento
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    uses: Genaker/postgento/.github/workflows/postgres-integration-tests.yml@main
+    with:
+      package: genaker/postgento-compatibility
+      parts: '["adapter", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]'

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- SQL is easier to compare in one line
+
 namespace Morozov\PgCompat\Test\Unit\DB\Dialect;
 
 use Morozov\PgCompat\DB\Dialect\NameResolver;
@@ -9,6 +11,9 @@ use PHPUnit\Framework\TestCase;
 
 class NameResolverTest extends TestCase
 {
+    /**
+     * @var NameResolver
+     */
     private NameResolver $names;
 
     protected function setUp(): void
@@ -66,5 +71,16 @@ class NameResolverTest extends TestCase
     public function testRelationNameWithoutTableIsUnprefixed(): void
     {
         $this->assertSame('IDX_NAME', $this->names->relationName('IDX_NAME', null));
+    }
+
+    public function testIndexNameIsTheOneMagentoGave(): void
+    {
+        $this->assertSame('QUOTE_STORE_ID', $this->names->indexName('quote_QUOTE_STORE_ID', 'quote', ['store_id'], 'index'));
+        $columns = ['query_text', 'store_id', 'num_results'];
+        $name = 'SEARCH_QUERY_QUERY_TEXT_STORE_ID_NUM_RESULTS';
+        $stored = $this->names->relationName($name, 'search_query');
+        $this->assertSame($name, $this->names->indexName($stored, 'search_query', $columns, 'index'));
+        $this->assertSame('quote_custom', $this->names->indexName('quote_custom', 'quote', ['store_id'], 'index'));
+        $this->assertSame('T_SKU', $this->names->indexName('t_sku_key', 't', ['sku'], 'unique'));
     }
 }

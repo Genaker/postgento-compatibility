@@ -11,6 +11,9 @@ use PHPUnit\Framework\TestCase;
 
 class MysqlToPostgresTest extends TestCase
 {
+    /**
+     * @var MysqlToPostgres
+     */
     private MysqlToPostgres $translator;
 
     protected function setUp(): void
@@ -78,6 +81,24 @@ class MysqlToPostgresTest extends TestCase
         $this->assertStringContainsString("DEFAULT '1970-01-01 00:00:00'", $result);
     }
 
+    public function testDatetimeGetsEpochInsteadOfZeroAndMissingDefault(): void
+    {
+        $expected = "timestamp(0) NOT NULL DEFAULT '1970-01-01 00:00:00'";
+        $this->assertStringContainsString($expected, $this->translator->translateFragment('`a` datetime NOT NULL'));
+        $this->assertStringContainsString(
+            $expected,
+            $this->translator->translateFragment('`a` datetime NOT NULL DEFAULT 0')
+        );
+    }
+
+    public function testColumnNamedAsTypeKeepsItsName(): void
+    {
+        $this->assertStringStartsWith(
+            '"timestamp" timestamp(0) ',
+            $this->translator->translateFragment('`timestamp` timestamp NOT NULL')
+        );
+    }
+
     public function testUnnamedZeroDateDefaultBecomesNull(): void
     {
         $result = $this->translator->translateFragment("\"a\" timestamp DEFAULT '0000-00-00 00:00:00'");
@@ -138,9 +159,13 @@ class MysqlToPostgresTest extends TestCase
         );
     }
 
-    public function testIndexToCreateSqlReturnsNullForFulltext(): void
+    public function testFulltextIndexBecomesTextSearchIndex(): void
     {
-        $this->assertNull($this->translator->indexToCreateSql('t', 'FULLTEXT INDEX `FTI_A` (`a`)'));
+        $this->assertSame(
+            'CREATE INDEX IF NOT EXISTS "t_FTI_A" ON "t" USING gin'
+                . ' (("a"::text) gin_trgm_ops, ("b"::text) gin_trgm_ops) WITH (gin_pending_list_limit = 1024)',
+            $this->translator->indexToCreateSql('t', 'FULLTEXT INDEX `FTI_A` (`a`,`b`)')
+        );
     }
 
     public function testIndexToCreateSqlStripsColumnPrefixLength(): void

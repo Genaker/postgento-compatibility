@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- SQL is easier to compare in one line
+
 namespace Morozov\PgCompat\Test\Unit\DB\Dialect;
 
 use Magento\Framework\DB\Adapter\AdapterInterface;
@@ -10,6 +12,9 @@ use PHPUnit\Framework\TestCase;
 
 class UpsertBuilderTest extends TestCase
 {
+    /**
+     * @var UpsertBuilder
+     */
     private UpsertBuilder $builder;
 
     protected function setUp(): void
@@ -25,7 +30,7 @@ class UpsertBuilderTest extends TestCase
     public function testOnConflictClauseWithNoUpdateColumnsDoesNothing(): void
     {
         $this->assertSame(
-            ' ON CONFLICT ("sku") DO NOTHING',
+            ' ON CONFLICT DO NOTHING',
             $this->builder->onConflictClause(['sku'], [])
         );
     }
@@ -102,5 +107,71 @@ class UpsertBuilderTest extends TestCase
             ->willReturn([]);
 
         $this->builder->conflictTarget($adapter, '"catalog_product_entity"', ['sku']);
+    }
+
+    public function testUpdateExpressionTellsStoredValueFromNewOne(): void
+    {
+        $this->assertSame(
+            '"log"."count"+1',
+            $this->builder->updateExpression('count+1', 'log', ['type', 'count'])
+        );
+        $this->assertSame(
+            '"log"."count" + EXCLUDED."count"',
+            $this->builder->updateExpression('`count` + VALUES(`count`)', 'log', ['count'])
+        );
+        $this->assertSame(
+            "COUNT(\"log\".\"type\") || 'count' || log.count",
+            $this->builder->updateExpression("COUNT(type) || 'count' || log.count", 'log', ['type', 'count'])
+        );
+    }
+
+    public function testOnConflictClauseWithExpression(): void
+    {
+        $this->assertSame(
+            ' ON CONFLICT ("id") DO UPDATE SET "at" = EXCLUDED."at", "count" = "log"."count"+1',
+            $this->builder->onConflictClause(['id'], ['at'], ['count' => '"log"."count"+1'])
+        );
+    }
+
+    public function testRowsGoInTheSameOrderForEveryProcess(): void
+    {
+        $rows = [['id' => 10, 'qty' => 1], ['id' => '9', 'qty' => 2], ['qty' => 3, 'id' => 100]];
+        $ordered = $this->builder->inKeyOrder($rows, ['id']);
+        $this->assertSame([2, 1, 3], array_column($ordered, 'qty'));
+        $this->assertSame($ordered, $this->builder->inKeyOrder(array_reverse($rows), ['id']));
+    }
+
+    public function testOrderUsesEveryColumnOfTheKeyAndIgnoresCase(): void
+    {
+        $rows = [
+            ['sku' => 'b', 'store' => 2, 'n' => 3],
+            ['sku' => 'B', 'store' => 1, 'n' => 2],
+            ['sku' => 'a', 'store' => 5, 'n' => 1],
+        ];
+        $this->assertSame([1, 2, 3], array_column($this->builder->inKeyOrder($rows, ['sku', 'store']), 'n'));
+    }
+
+    public function testRowsOfTheSameKeyKeepTheirOrder(): void
+    {
+        $rows = [['id' => 2, 'n' => 1], ['id' => 1, 'n' => 2], ['id' => 2, 'n' => 3], ['id' => null, 'n' => 4], ['id' => null, 'n' => 5]];
+        $this->assertSame([4, 5, 2, 1, 3], array_column($this->builder->inKeyOrder($rows, ['id']), 'n'));
+    }
+
+    public function testNewIdsFollowTheGivenOrderWhenTheKeyIsAText(): void
+    {
+        $rewrites = [['request_path' => 'men/tops/a', 'store_id' => 1], ['request_path' => 'men/a', 'store_id' => 1]];
+        $this->assertSame($rewrites, $this->builder->inKeyOrder($rewrites, ['request_path', 'store_id'], true));
+        $values = [['entity_id' => 2, 'store_id' => 0], ['entity_id' => 1, 'store_id' => 0]];
+        $this->assertSame(array_reverse($values), $this->builder->inKeyOrder($values, ['entity_id', 'store_id'], true));
+    }
+
+    public function testRowsThatCannotBeComparedStayAsTheyAre(): void
+    {
+        $rows = [['id' => 2], ['id' => new \Zend_Db_Expr('1')]];
+        $this->assertSame($rows, $this->builder->inKeyOrder($rows, ['id']));
+        $rows = [['id' => 2, 'a' => 1], ['id' => 1]];
+        $this->assertSame($rows, $this->builder->inKeyOrder($rows, ['id']));
+        $rows = [['id' => 2], ['id' => 1]];
+        $this->assertSame($rows, $this->builder->inKeyOrder($rows, []));
     }
 }

@@ -2,18 +2,22 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- patterns and SQL are easier to read in one line
+
 namespace Morozov\PgCompat\DB\Dialect;
 
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Magento\Framework\DB\Select;
 use Magento\Framework\DB\Statement\Parameter;
+use Magento\Framework\ObjectManager\ResetAfterRequestInterface;
 use Magento\Framework\Stdlib\DateTime;
 use Morozov\PgCompat\DB\Connection\EmptyIdCondition;
 
 /**
- * Magento AdapterInterface SQL-expression helpers, in Postgres dialect.
+ * Magento AdapterInterface SQL expressions, in Postgres dialect.
  * Public methods stay on the adapter; Magento calls $connection->getIfNullSql() etc.
  */
-final class SqlExpressions
+class SqlExpressions implements ResetAfterRequestInterface
 {
     /** @var array AdapterInterface::INTERVAL_* => Postgres INTERVAL/EXTRACT unit keyword */
     private const INTERVAL_UNITS = [
@@ -25,33 +29,119 @@ final class SqlExpressions
         AdapterInterface::INTERVAL_SECOND => 'SECOND',
     ];
 
+    private const REMEMBERED = 1000;
+
+    /** @var array<string, bool> The latest CASE expressions made here */
+    private array $generated = [];
+
+    /**
+     * @param DateTime $dateTime
+     * @param EmptyIdCondition $emptyIdCondition
+     */
     public function __construct(
         private readonly DateTime $dateTime,
         private readonly EmptyIdCondition $emptyIdCondition,
     ) {
     }
 
+    /**
+     * @inheritdoc
+     */
+    public function _resetState(): void
+    {
+        $this->generated = [];
+    }
+
+    /**
+     * Turn a compared value into what Postgres accepts
+     *
+     * @param string $text
+     * @param mixed $value
+     * @return mixed
+     */
     public function coerceQuoteIntoValue(string $text, mixed $value): mixed
     {
         if ($this->emptyIdCondition->isEmptyInList($text, $value)) {
-            return new \Zend_Db_Expr('NULL');
+            // MySQL reads an empty text as 0 in every comparison with a number.
+            return 0;
+        }
+        if ((is_int($value) || is_float($value)) && $this->isInsideQuotedText($text)) {
+            return new \Zend_Db_Expr((string) $value);
         }
         return $this->emptyIdCondition->coerceEqOrGt($text, $value);
     }
 
+    /**
+     * Check whether the placeholder is inside a quoted text
+     *
+     * Core also writes the placeholder inside a quoted text, as in REPLACE(value, ',?,', ','), where the number
+     * must not get quotes of its own.
+     *
+     * @param string $text
+     * @return bool
+     */
+    private function isInsideQuotedText(string $text): bool
+    {
+        return substr_count((string) strstr($text, '?', true), "'") % 2 === 1;
+    }
+
+    /**
+     * Build a condition with two results
+     *
+     * @param mixed $expression
+     * @param mixed $true
+     * @param mixed $false
+     * @return \Zend_Db_Expr
+     */
     public function check($expression, $true, $false): \Zend_Db_Expr
     {
-        if ($expression instanceof \Zend_Db_Expr || $expression instanceof \Zend_Db_Select) {
+        $true = $this->unboundedValue($true);
+        $false = $this->unboundedValue($false);
+        if ($expression instanceof \Zend_Db_Expr || $expression instanceof Select) {
             $sql = sprintf('CASE WHEN (%s) THEN %s ELSE %s END', $expression, $true, $false);
         } else {
             $sql = sprintf('CASE WHEN %s THEN %s ELSE %s END', $expression, $true, $false);
         }
+        if (count($this->generated) >= self::REMEMBERED) {
+            array_shift($this->generated);
+        }
+        $this->generated[$sql] = true;
         return new \Zend_Db_Expr($sql);
     }
 
+    /**
+     * Core turns some expressions into strings and passes them to ORDER BY; this tells them from the name of a column.
+     *
+     * @param string $sql
+     * @return bool
+     */
+    public function isGenerated(string $sql): bool
+    {
+        return isset($this->generated[$sql]);
+    }
+
+    /**
+     * Core passes "~0" (MySQL's largest unsigned BIGINT) as "no limit". Postgres integers are signed, so ~0 is -1.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    private function unboundedValue(mixed $value): mixed
+    {
+        return $value === '~0' ? '9223372036854775807' : $value;
+    }
+
+    /**
+     * Build an expression that replaces NULL
+     *
+     * @param mixed $expression
+     * @param mixed $value
+     * @return \Zend_Db_Expr
+     */
     public function ifNull($expression, $value = 0): \Zend_Db_Expr
     {
-        if ($expression instanceof \Zend_Db_Expr || $expression instanceof \Zend_Db_Select) {
+        $value = $this->unboundedValue($value);
+        if ($expression instanceof \Zend_Db_Expr || $expression instanceof Select) {
             $sql = sprintf('COALESCE((%s), %s)', $expression, $value);
         } else {
             $sql = sprintf('COALESCE(%s, %s)', $expression, $value);
@@ -59,6 +149,14 @@ final class SqlExpressions
         return new \Zend_Db_Expr($sql);
     }
 
+    /**
+     * Build a CASE expression
+     *
+     * @param mixed $valueName
+     * @param mixed $casesResults
+     * @param mixed $defaultValue
+     * @return \Zend_Db_Expr
+     */
     public function caseSql($valueName, $casesResults, $defaultValue = null): \Zend_Db_Expr
     {
         $expression = 'CASE ' . $valueName;
@@ -72,6 +170,14 @@ final class SqlExpressions
         return new \Zend_Db_Expr($expression);
     }
 
+    /**
+     * Join texts
+     *
+     * @param AdapterInterface $adapter
+     * @param array $data
+     * @param mixed $separator
+     * @return \Zend_Db_Expr
+     */
     public function concat(AdapterInterface $adapter, array $data, $separator = null): \Zend_Db_Expr
     {
         if ($separator === null) {
@@ -80,11 +186,27 @@ final class SqlExpressions
         return new \Zend_Db_Expr(sprintf('CONCAT_WS(%s, %s)', $adapter->quote($separator), implode(', ', $data)));
     }
 
+    /**
+     * Get the length of a text
+     *
+     * @param mixed $string
+     * @return \Zend_Db_Expr
+     */
     public function length($string): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('LENGTH(%s)', $string));
     }
 
+    /**
+     * Join the texts of a group
+     *
+     * @param AdapterInterface $adapter
+     * @param mixed $expression
+     * @param mixed $separator
+     * @param mixed $orderBy
+     * @param mixed $distinct
+     * @return \Zend_Db_Expr
+     */
     public function groupConcat(AdapterInterface $adapter, $expression, $separator = ',', $orderBy = null, $distinct = false): \Zend_Db_Expr
     {
         $sql = 'string_agg(' . ($distinct ? 'DISTINCT ' : '') . $expression . '::text, ' . $adapter->quote($separator);
@@ -94,6 +216,13 @@ final class SqlExpressions
         return new \Zend_Db_Expr($sql . ')');
     }
 
+    /**
+     * Get the position of a value in a list
+     *
+     * @param mixed $expression
+     * @param array $values
+     * @return \Zend_Db_Expr
+     */
     public function field($expression, array $values): \Zend_Db_Expr
     {
         $whens = [];
@@ -102,34 +231,83 @@ final class SqlExpressions
             if ($value === '') {
                 continue;
             }
-            $whens[] = 'WHEN ' . $value . ' THEN ' . $position++;
+            $whens[] = 'WHEN ' . $value . ' THEN ' . ($position++);
         }
         if (!$whens) {
-            return new \Zend_Db_Expr('0');
+            return new \Zend_Db_Expr('NULL');
         }
         return new \Zend_Db_Expr('(CASE ' . $expression . ' ' . implode(' ', $whens) . ' ELSE 0 END)');
     }
 
+    /**
+     * Get the smallest value, or NULL if one of them is NULL
+     *
+     * @param array $data
+     * @return \Zend_Db_Expr
+     */
     public function least(array $data): \Zend_Db_Expr
     {
-        return new \Zend_Db_Expr(sprintf('LEAST(%s)', implode(', ', $data)));
+        return $this->nullIfAnyIsNull('LEAST', $data);
     }
 
+    /**
+     * Get the largest value, or NULL if one of them is NULL
+     *
+     * @param array $data
+     * @return \Zend_Db_Expr
+     */
     public function greatest(array $data): \Zend_Db_Expr
     {
-        return new \Zend_Db_Expr(sprintf('GREATEST(%s)', implode(', ', $data)));
+        return $this->nullIfAnyIsNull('GREATEST', $data);
     }
 
+    /**
+     * Postgres leaves NULL out of the comparison. In the stock index that would make a product without children salable.
+     *
+     * @param string $function
+     * @param array $data
+     * @return \Zend_Db_Expr
+     */
+    private function nullIfAnyIsNull(string $function, array $data): \Zend_Db_Expr
+    {
+        $values = implode(', ', $data);
+        return new \Zend_Db_Expr("CASE WHEN num_nulls($values) = 0 THEN $function($values) END");
+    }
+
+    /**
+     * Add an interval to a date
+     *
+     * @param mixed $date
+     * @param mixed $interval
+     * @param mixed $unit
+     * @return \Zend_Db_Expr
+     */
     public function dateAdd($date, $interval, $unit): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('(%s + INTERVAL \'%s %s\')', $date, (int) $interval, $this->intervalUnit($unit)));
     }
 
+    /**
+     * Subtract an interval from a date
+     *
+     * @param mixed $date
+     * @param mixed $interval
+     * @param mixed $unit
+     * @return \Zend_Db_Expr
+     */
     public function dateSub($date, $interval, $unit): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('(%s - INTERVAL \'%s %s\')', $date, (int) $interval, $this->intervalUnit($unit)));
     }
 
+    /**
+     * Format a date with a MySQL pattern
+     *
+     * @param AdapterInterface $adapter
+     * @param mixed $date
+     * @param mixed $format
+     * @return \Zend_Db_Expr
+     */
     public function dateFormat(AdapterInterface $adapter, $date, $format): \Zend_Db_Expr
     {
         $map = [
@@ -144,11 +322,25 @@ final class SqlExpressions
         return new \Zend_Db_Expr(sprintf('TO_CHAR(%s, %s)', $date, $adapter->quote(strtr($format, $map))));
     }
 
+    /**
+     * Get the date without the time
+     *
+     * @param mixed $date
+     * @return \Zend_Db_Expr
+     */
     public function datePart($date): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('(%s)::date', $date));
     }
 
+    /**
+     * Get a part of a text
+     *
+     * @param mixed $stringExpression
+     * @param mixed $pos
+     * @param mixed $len
+     * @return \Zend_Db_Expr
+     */
     public function substring($stringExpression, $pos, $len = null): \Zend_Db_Expr
     {
         if ($len === null) {
@@ -157,16 +349,37 @@ final class SqlExpressions
         return new \Zend_Db_Expr(sprintf('SUBSTRING(%s, %s, %s)', $stringExpression, $pos, $len));
     }
 
+    /**
+     * Get the standard deviation of a sample
+     *
+     * @param mixed $expressionField
+     * @return \Zend_Db_Expr
+     */
     public function standardDeviation($expressionField): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('STDDEV_SAMP(%s)', $expressionField));
     }
 
+    /**
+     * Get a part of a date
+     *
+     * @param mixed $date
+     * @param mixed $unit
+     * @return \Zend_Db_Expr
+     */
     public function dateExtract($date, $unit): \Zend_Db_Expr
     {
         return new \Zend_Db_Expr(sprintf('EXTRACT(%s FROM %s)', $this->intervalUnit($unit), $date));
     }
 
+    /**
+     * Format a date for the database
+     *
+     * @param AdapterInterface $adapter
+     * @param mixed $date
+     * @param mixed $includeTime
+     * @return \Zend_Db_Expr
+     */
     public function formatDate(AdapterInterface $adapter, $date, $includeTime = true): \Zend_Db_Expr
     {
         $date = $this->dateTime->formatDate($date, $includeTime);
@@ -176,6 +389,14 @@ final class SqlExpressions
         return new \Zend_Db_Expr($adapter->quote($date));
     }
 
+    /**
+     * Turn a value into the type of its column
+     *
+     * @param AdapterInterface $adapter
+     * @param array $column
+     * @param mixed $value
+     * @return mixed
+     */
     public function prepareColumnValue(AdapterInterface $adapter, array $column, $value)
     {
         if ($value instanceof \Zend_Db_Expr || $value instanceof Parameter) {
@@ -225,6 +446,14 @@ final class SqlExpressions
         return $value;
     }
 
+    /**
+     * Build a condition from the array that core uses
+     *
+     * @param AdapterInterface $adapter
+     * @param mixed $fieldName
+     * @param mixed $condition
+     * @return mixed
+     */
     public function prepareSqlCondition(AdapterInterface $adapter, $fieldName, $condition)
     {
         $conditionKeyMap = [
@@ -243,7 +472,7 @@ final class SqlExpressions
             'lteq' => '{{fieldName}} <= ?',
             'finset' => '? = ANY (string_to_array({{fieldName}}, \',\'))',
             'nfinset' => 'NOT (? = ANY (string_to_array({{fieldName}}, \',\')))',
-            'regexp' => '{{fieldName}} ~ ?',
+            'regexp' => '{{fieldName}} REGEXP ?',
             'from' => '{{fieldName}} >= ?',
             'to' => '{{fieldName}} <= ?',
             'seq' => null,
@@ -283,7 +512,7 @@ final class SqlExpressions
                 $value = explode(',', $value);
             }
             if ($key === 'in' && $this->emptyIdCondition->isEmptyInList((string) $fieldName, $value)) {
-                return str_replace('{{fieldName}}', (string) $fieldName, '{{fieldName}} IN(NULL)');
+                $value = [0];
             }
             if ($key === 'eq' || $key === 'gt') {
                 $value = $this->emptyIdCondition->coerceEqOrGt((string) $fieldName, $value);
@@ -297,11 +526,27 @@ final class SqlExpressions
         return sprintf('(%s)', implode(' OR ', $queries));
     }
 
+    /**
+     * Put the field and the quoted value into a condition
+     *
+     * @param AdapterInterface $adapter
+     * @param mixed $text
+     * @param mixed $value
+     * @param mixed $fieldName
+     * @return string
+     */
     private function prepareQuotedSqlCondition(AdapterInterface $adapter, $text, $value, $fieldName): string
     {
         return $adapter->quoteInto(str_replace('{{fieldName}}', (string) $fieldName, (string) $text), $value);
     }
 
+    /**
+     * Choose the condition for an empty or a filled text
+     *
+     * @param string $conditionKey
+     * @param mixed $value
+     * @return string
+     */
     private function transformStringSqlCondition(string $conditionKey, $value): string
     {
         $value = (string) $value;
@@ -311,6 +556,12 @@ final class SqlExpressions
         return $conditionKey === 'seq' ? 'eq' : 'neq';
     }
 
+    /**
+     * Get the Postgres name of an interval unit
+     *
+     * @param string $unit
+     * @return string
+     */
     private function intervalUnit(string $unit): string
     {
         if (!isset(self::INTERVAL_UNITS[$unit])) {

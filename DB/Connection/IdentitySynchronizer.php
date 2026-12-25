@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- patterns and SQL are easier to read in one line
+// phpcs:disable Magento2.SQL.RawQuery -- the SQL itself is the purpose of this class
+
 namespace Morozov\PgCompat\DB\Connection;
 
 use Magento\Framework\DB\Adapter\AdapterInterface;
@@ -15,22 +18,35 @@ use Magento\Framework\DB\Adapter\AdapterInterface;
  * that column's sequence to at least the current max - the equivalent of what MySQL's
  * AUTO_INCREMENT bookkeeping does automatically on an explicit-id insert.
  */
-final class IdentitySynchronizer
+class IdentitySynchronizer
 {
+    /**
+     * Move the sequence behind the ids that an insert wrote
+     *
+     * @param \PDO $connection
+     * @param AdapterInterface $adapter
+     * @param string $sql
+     * @return void
+     */
     public function syncAfterInsert(\PDO $connection, AdapterInterface $adapter, string $sql): void
     {
-        if (!preg_match('/^\s*INSERT\s+INTO\s+"?([a-zA-Z0-9_]+)"?\s*\(([^)]+)\)/is', $sql, $m)) {
+        if (!preg_match('/^\s*INSERT\s+INTO\s+"?([a-zA-Z0-9_]+)"?\s*(?:\(([^)]+)\)|(?=SELECT\b))/is', $sql, $m)) {
             return;
         }
         $table = $m[1];
-        $insertedColumns = strtolower($m[2]);
+        // INSERT INTO t SELECT * copies the ids too; the catalog rule indexer fills its new table so.
+        $insertedColumns = isset($m[2]) ? strtolower($m[2]) : null;
         foreach ($adapter->describeTable($table) as $column => $info) {
-            $columnMentioned = preg_match('/"?' . preg_quote(strtolower($column), '/') . '"?/', $insertedColumns);
+            $columnMentioned = $insertedColumns === null || preg_match('/"?' . preg_quote(strtolower($column), '/') . '"?/', $insertedColumns);
             if (empty($info['IDENTITY']) || !$columnMentioned) {
                 continue;
             }
+            // Only ever move the sequence forward: another transaction may already have taken higher
+            // numbers that are not visible here yet.
             $connection->exec(sprintf(
-                'SELECT setval(pg_get_serial_sequence(%s, %s), GREATEST(COALESCE((SELECT MAX(%s) FROM %s), 1), 1))',
+                'SELECT setval(s.name, m.id) FROM (SELECT CAST(pg_get_serial_sequence(%s, %s) AS regclass) AS name) s,'
+                    . ' (SELECT MAX(%s) AS id FROM %s) m'
+                    . ' WHERE m.id > COALESCE(pg_sequence_last_value(s.name), 0)',
                 $adapter->quote($table),
                 $adapter->quote($column),
                 $adapter->quoteIdentifier($column),
@@ -39,6 +55,38 @@ final class IdentitySynchronizer
         }
     }
 
+    /**
+     * The column that the database numbers in a plain INSERT, so that the id can be read from its answer.
+     *
+     * @param AdapterInterface $adapter
+     * @param string $sql
+     * @return string|null Null when the statement gives the id itself, or when the first row may not be a new one
+     */
+    public function generatedColumn(AdapterInterface $adapter, string $sql): ?string
+    {
+        if (!preg_match('/^\s*INSERT\s+INTO\s+"?(\w+)"?\s*\(([^)]+)\)\s*VALUES\b/i', $sql, $m)
+            || preg_match('/\bON\s+CONFLICT\b|\bRETURNING\b/i', $sql)
+        ) {
+            return null;
+        }
+        foreach ($adapter->describeTable($m[1]) as $column => $info) {
+            if (!empty($info['IDENTITY'])) {
+                $isGiven = preg_match('/(^|[\s",])' . preg_quote($column, '/') . '($|[\s",])/i', $m[2]);
+                return $isGiven ? null : $column;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Get the id of the last inserted row
+     *
+     * @param \PDO $connection
+     * @param AdapterInterface $adapter
+     * @param string|null $tableName
+     * @param string|null $primaryKey
+     * @return string
+     */
     public function resolveLastInsertId(\PDO $connection, AdapterInterface $adapter, ?string $tableName, ?string $primaryKey): string
     {
         $tableName = $tableName ? trim($tableName, '"') : null;
@@ -53,12 +101,14 @@ final class IdentitySynchronizer
             }
             if ($primaryKey) {
                 try {
-                    $seq = $connection->query(
-                        'SELECT pg_get_serial_sequence(' . $adapter->quote($tableName) . ', ' . $adapter->quote($primaryKey) . ')'
+                    $id = $connection->query(
+                        'SELECT currval(pg_get_serial_sequence(' . $adapter->quote($tableName) . ', '
+                            . $adapter->quote($primaryKey) . '))'
                     )->fetchColumn();
-                    if ($seq) {
-                        return (string) $connection->query('SELECT currval(' . $adapter->quote($seq) . ')')->fetchColumn();
+                    if ($id) {
+                        return (string) $id;
                     }
+                    // phpcs:ignore Magento2.CodeAnalysis.EmptyBlock
                 } catch (\Exception $e) {
                     // No sequence for this column (or none currval'd yet in this session) - fall through.
                 }

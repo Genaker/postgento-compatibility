@@ -11,6 +11,9 @@ use PHPUnit\Framework\TestCase;
 
 class ColumnDefinitionBuilderTest extends TestCase
 {
+    /**
+     * @var ColumnDefinitionBuilder
+     */
     private ColumnDefinitionBuilder $builder;
 
     protected function setUp(): void
@@ -39,13 +42,13 @@ class ColumnDefinitionBuilderTest extends TestCase
     public function testNotNullTimestampWithoutDefaultBackfillsEpoch(): void
     {
         $sql = $this->builder->build(Table::TYPE_TIMESTAMP, ['NULLABLE' => false]);
-        $this->assertSame("timestamp NOT NULL DEFAULT '1970-01-01 00:00:00'", $sql);
+        $this->assertSame("timestamp(0) NOT NULL DEFAULT '1970-01-01 00:00:00'", $sql);
     }
 
     public function testNullableTimestampWithoutDefaultIsExplicitlyNull(): void
     {
         $sql = $this->builder->build(Table::TYPE_TIMESTAMP, ['NULLABLE' => true]);
-        $this->assertSame('timestamp NULL DEFAULT NULL', $sql);
+        $this->assertSame('timestamp(0) NULL DEFAULT NULL', $sql);
     }
 
     public function testTimestampInitSentinelBecomesCurrentTimestamp(): void
@@ -54,7 +57,7 @@ class ColumnDefinitionBuilderTest extends TestCase
             Table::TYPE_TIMESTAMP,
             ['NULLABLE' => false, 'DEFAULT' => Table::TIMESTAMP_INIT]
         );
-        $this->assertSame('timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP', $sql);
+        $this->assertSame("timestamp(0) NOT NULL DEFAULT date_trunc('second', statement_timestamp()::timestamp)", $sql);
     }
 
     public function testTimestampUpdateSentinelBecomesCurrentTimestamp(): void
@@ -63,7 +66,13 @@ class ColumnDefinitionBuilderTest extends TestCase
             Table::TYPE_TIMESTAMP,
             ['NULLABLE' => false, 'DEFAULT' => Table::TIMESTAMP_UPDATE]
         );
-        $this->assertSame('timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP', $sql);
+        $this->assertSame("timestamp(0) NOT NULL DEFAULT date_trunc('second', statement_timestamp()::timestamp)", $sql);
+    }
+
+    public function testDescribedTimestampDefaultIsNotAText(): void
+    {
+        $sql = $this->builder->build(Table::TYPE_TIMESTAMP, ['NULLABLE' => false, 'DEFAULT' => 'CURRENT_TIMESTAMP']);
+        $this->assertSame("timestamp(0) NOT NULL DEFAULT date_trunc('second', statement_timestamp()::timestamp)", $sql);
     }
 
     public function testExplicitNumericDefaultIsNotQuoted(): void

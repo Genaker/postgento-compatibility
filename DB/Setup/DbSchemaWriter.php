@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- patterns and SQL are easier to read in one line
+// phpcs:disable Magento2.SQL.RawQuery -- the SQL itself is the purpose of this class
+
 namespace Morozov\PgCompat\DB\Setup;
 
 use Magento\Framework\App\ResourceConnection;
@@ -15,15 +18,25 @@ use Magento\Framework\Setup\Declaration\Schema\Dto\Index;
 use Magento\Framework\Setup\Declaration\Schema\Dto\Constraints\Reference;
 use Magento\Framework\Setup\Declaration\Schema\DryRunLogger;
 use Morozov\PgCompat\DB\Ddl\MysqlToPostgres;
+use Morozov\PgCompat\DB\Dialect\OnUpdateTimestamp;
 
 class DbSchemaWriter implements DbSchemaWriterInterface
 {
+    /**
+     * @var mixed
+     */
     private $statementDirectives = [
         self::ALTER_TYPE => 'ALTER TABLE %s %s',
         self::CREATE_TYPE => 'CREATE TABLE %s %s',
         self::DROP_TYPE => 'DROP TABLE IF EXISTS %s CASCADE',
     ];
 
+    /**
+     * @param ResourceConnection $resourceConnection
+     * @param StatementFactory $statementFactory
+     * @param DryRunLogger $dryRunLogger
+     * @param MysqlToPostgres $translator
+     */
     public function __construct(
         private readonly ResourceConnection $resourceConnection,
         private readonly StatementFactory $statementFactory,
@@ -32,6 +45,9 @@ class DbSchemaWriter implements DbSchemaWriterInterface
     ) {
     }
 
+    /**
+     * @inheritdoc
+     */
     public function createTable($tableName, $resource, array $definition, array $options)
     {
         $tableParts = [];
@@ -60,9 +76,15 @@ class DbSchemaWriter implements DbSchemaWriterInterface
                 $this->resourceConnection->getConnection($resource)->query($indexQuery);
             });
         }
+        foreach ($definition as $fragment) {
+            $this->addOnUpdateTimestamp($statement, $tableName, $fragment);
+        }
         return $statement;
     }
 
+    /**
+     * @inheritdoc
+     */
     public function dropTable($tableName, $resource)
     {
         return $this->statementFactory->create(
@@ -74,6 +96,9 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         );
     }
 
+    /**
+     * @inheritdoc
+     */
     public function addElement($elementName, $resource, $tableName, $elementDefinition, $elementType)
     {
         $translated = $this->translator->translateFragment($elementDefinition, $tableName);
@@ -95,7 +120,7 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         }
 
         $syntax = $elementType === Column::TYPE ? 'ADD COLUMN %s' : 'ADD %s';
-        return $this->statementFactory->create(
+        $statement = $this->statementFactory->create(
             $elementName,
             $tableName,
             self::ALTER_TYPE,
@@ -103,8 +128,15 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             $resource,
             $elementType
         );
+        if ($elementType === Column::TYPE) {
+            $this->addOnUpdateTimestamp($statement, $tableName, $elementDefinition);
+        }
+        return $statement;
     }
 
+    /**
+     * @inheritdoc
+     */
     public function modifyTableOption($tableName, $resource, $optionName, $optionValue)
     {
         return $this->statementFactory->create(
@@ -116,22 +148,69 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         );
     }
 
+    /**
+     * @inheritdoc
+     */
     public function modifyColumn($columnName, $resource, $tableName, $columnDefinition)
     {
         $translated = $this->translator->translateFragment($columnDefinition, $tableName);
-        $translated = preg_replace('/\b(numeric|decimal)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/i', '$1($2,$3)', $translated) ?? $translated;
-        if (preg_match('/^("?[A-Za-z0-9_]+"?)\s+(?:TYPE\s+)?(\S+(?:\([^)]+\))?)/', trim($translated), $m)) {
-            $translated = $m[1] . ' TYPE ' . $m[2];
-        }
-        return $this->statementFactory->create(
+        $statement = $this->statementFactory->create(
             $columnName,
             $tableName,
             self::ALTER_TYPE,
-            'ALTER COLUMN ' . $translated,
+            $this->alterColumnSql($translated),
             $resource
         );
+        $this->addOnUpdateTimestamp($statement, $tableName, $columnDefinition);
+        return $statement;
     }
 
+    /**
+     * MySQL replaces the whole column definition at once; Postgres changes type, NOT NULL and default separately.
+     *
+     * @param string $definition
+     * @return string
+     */
+    private function alterColumnSql(string $definition): string
+    {
+        $pattern = '/^("[^"]+")\s+(.+?)(?:\s+(NOT NULL|NULL))?(?:\s+(DEFAULT\s.+|GENERATED\s.+))?$/is';
+        if (!preg_match($pattern, trim($definition), $m)) {
+            throw new \InvalidArgumentException('Cannot read column definition: ' . $definition);
+        }
+        $column = 'ALTER COLUMN ' . $m[1];
+        $sql = [$column . ' TYPE ' . $m[2]];
+        if (stripos($definition, 'GENERATED BY DEFAULT AS IDENTITY') !== false) {
+            return $sql[0];
+        }
+        $sql[] = $column . (strtoupper($m[3] ?? '') === 'NOT NULL' ? ' SET NOT NULL' : ' DROP NOT NULL');
+        $sql[] = $column . (($m[4] ?? '') === '' ? ' DROP DEFAULT' : ' SET ' . $m[4]);
+        return implode(', ', $sql);
+    }
+
+    /**
+     * Create the triggers of a column with ON UPDATE CURRENT_TIMESTAMP
+     *
+     * @param Statement $statement
+     * @param string $tableName
+     * @param string $definition
+     * @return void
+     */
+    private function addOnUpdateTimestamp(Statement $statement, string $tableName, string $definition): void
+    {
+        if (!preg_match('/^\s*[`"]([^`"]+)[`"]\s.*\bON UPDATE CURRENT_TIMESTAMP\b/is', $definition, $m)) {
+            return;
+        }
+        $statement->addTrigger(function () use ($statement, $tableName, $m) {
+            $adapter = $this->resourceConnection->getConnection($statement->getResource());
+            foreach (OnUpdateTimestamp::createStatements($tableName, $m[1]) as $sql) {
+                $adapter->query($sql);
+            }
+        });
+    }
+
+    /**
+     * @inheritdoc
+     */
     public function dropElement($resource, $elementName, $tableName, $type)
     {
         $adapter = $this->resourceConnection->getConnection($resource);
@@ -142,7 +221,7 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             Index::TYPE => 'DROP INDEX IF EXISTS ' . $quoted,
             default => 'DROP COLUMN IF EXISTS ' . $quoted,
         };
-        return $this->statementFactory->create(
+        $statement = $this->statementFactory->create(
             $elementName,
             $tableName,
             self::ALTER_TYPE,
@@ -150,8 +229,18 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             $resource,
             $type
         );
+        if ($type === Constraint::UNIQUE_TYPE) {
+            // A unique key that keeps empty values first is an index without a constraint, see IndexOrder.
+            $statement->addTrigger(static function () use ($adapter, $quoted) {
+                $adapter->query('DROP INDEX IF EXISTS ' . $quoted);
+            });
+        }
+        return $statement;
     }
 
+    /**
+     * @inheritdoc
+     */
     public function resetAutoIncrement($tableName, $resource)
     {
         $adapter = $this->resourceConnection->getConnection($resource);
@@ -175,6 +264,9 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         );
     }
 
+    /**
+     * @inheritdoc
+     */
     public function compile(StatementAggregator $statementAggregator, $dryRun)
     {
         foreach ($statementAggregator->getStatementsBank() as $statementBank) {
@@ -188,12 +280,18 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             foreach ($statementBank as $statement) {
                 $this->execute($statement);
                 foreach ($statement->getTriggers() as $trigger) {
-                    call_user_func($trigger);
+                    $trigger();
                 }
             }
         }
     }
 
+    /**
+     * Run a statement
+     *
+     * @param Statement $statement
+     * @return void
+     */
     private function execute(Statement $statement): void
     {
         $sql = trim($statement->getStatement());
@@ -216,6 +314,11 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             return;
         }
 
+        if (preg_match('/^(?:DROP|ALTER) COLUMN (?:IF EXISTS )?"([^"]+)"/', $sql, $m)) {
+            foreach (OnUpdateTimestamp::dropStatements($statement->getTableName(), $m[1]) as $sql) {
+                $adapter->query($sql);
+            }
+        }
         $this->queryIdempotently($adapter, $this->render($statement, $table));
     }
 
@@ -224,6 +327,10 @@ class DbSchemaWriter implements DbSchemaWriterInterface
      * DROP CONSTRAINT, Postgres' ALTER TABLE ADD CONSTRAINT has no IF NOT EXISTS form
      * (an already-applied constraint has to be tolerated by catching the "already
      * exists" error instead of preventing it at the SQL level).
+     *
+     * @param mixed $adapter
+     * @param string $sql
+     * @return void
      */
     private function queryIdempotently($adapter, string $sql): void
     {
@@ -237,6 +344,12 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         }
     }
 
+    /**
+     * Check whether an error says that the object already exists
+     *
+     * @param \Throwable $e
+     * @return bool
+     */
     private function isAlreadyExists(\Throwable $e): bool
     {
         for ($current = $e; $current !== null; $current = $current->getPrevious()) {
@@ -249,6 +362,13 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         return false;
     }
 
+    /**
+     * Build the SQL of a statement
+     *
+     * @param Statement $statement
+     * @param string $quotedTable
+     * @return string
+     */
     private function render(Statement $statement, string $quotedTable): string
     {
         $directive = $this->statementDirectives[$statement->getType()] ?? '%s %s';

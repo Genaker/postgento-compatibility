@@ -25,15 +25,22 @@ use Magento\Framework\DB\Ddl\Table;
  * pre-existing database), so duplicating it at DDL-build time would only be one more
  * place for the two to drift apart.
  */
-final class ColumnDefinitionBuilder
+class ColumnDefinitionBuilder
 {
+    /**
+     * @param TypeMapper $types
+     */
     public function __construct(private readonly TypeMapper $types)
     {
     }
 
     /**
+     * Build the definition of a column
+     *
+     * @param string $ddlType
      * @param array $options Upper-cased column options (TYPE/LENGTH/PRECISION/SCALE/
      *                        UNSIGNED/NULLABLE/DEFAULT/IDENTITY/AUTO_INCREMENT/COMMENT)
+     * @return string
      */
     public function build(string $ddlType, array $options): string
     {
@@ -72,13 +79,37 @@ final class ColumnDefinitionBuilder
         return $sql;
     }
 
-    private function timestampDefault($default, bool $nullable): string
+    /**
+     * Whether the column asks MySQL for ON UPDATE CURRENT_TIMESTAMP. Expects upper-cased options.
+     *
+     * @param array $options
+     * @return bool
+     */
+    public function isUpdatedAutomatically(array $options): bool
+    {
+        return in_array(
+            $options['DEFAULT'] ?? null,
+            [Table::TIMESTAMP_UPDATE, Table::TIMESTAMP_INIT_UPDATE],
+            true
+        );
+    }
+
+    /**
+     * Public for the same reason as {@see explicitDefault()}.
+     *
+     * @param mixed $default
+     * @param bool $nullable
+     * @return string
+     */
+    public function timestampDefault($default, bool $nullable): string
     {
         return match (true) {
             $default === null && $nullable => ' DEFAULT NULL',
             $default === Table::TIMESTAMP_INIT,
             $default === Table::TIMESTAMP_UPDATE,
-            $default === Table::TIMESTAMP_INIT_UPDATE => ' DEFAULT CURRENT_TIMESTAMP',
+            $default === Table::TIMESTAMP_INIT_UPDATE,
+            // The default that describeTable() reports, given back for a copy of the column
+            $default === 'CURRENT_TIMESTAMP' => ' DEFAULT ' . TypeMapper::NOW,
             $default === null => " DEFAULT '1970-01-01 00:00:00'",
             default => $this->explicitDefault($default),
         };
@@ -89,6 +120,9 @@ final class ColumnDefinitionBuilder
      * declarative-schema Definition processors (which build their DDL from a different
      * DTO shape but need the exact same default-value quoting rules) can reuse it
      * instead of re-deriving the same policy.
+     *
+     * @param mixed $default
+     * @return string
      */
     public function explicitDefault($default): string
     {
@@ -106,11 +140,14 @@ final class ColumnDefinitionBuilder
 
     /**
      * Public for the same reason as {@see explicitDefault()}.
+     *
+     * @param string $pgType
+     * @return string
      */
     public function implicitNotNullDefault(string $pgType): string
     {
         return match (true) {
-            $pgType === 'timestamp' => " DEFAULT '1970-01-01 00:00:00'",
+            str_starts_with($pgType, 'timestamp') => " DEFAULT '1970-01-01 00:00:00'",
             str_starts_with($pgType, 'varchar'), $pgType === 'text', $pgType === 'jsonb' => " DEFAULT ''",
             in_array($pgType, ['smallint', 'integer', 'bigint', 'real', 'double precision'], true),
             str_starts_with($pgType, 'numeric') => ' DEFAULT 0',

@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength -- patterns and SQL are easier to read in one line
+// phpcs:disable Magento2.Functions.StaticFunction -- functions without state
+
 namespace Morozov\PgCompat\DB\Dialect;
 
 use Magento\Framework\DB\Ddl\Table;
@@ -22,10 +25,25 @@ use Magento\Framework\DB\Ddl\Table;
  * MySQL SQL text (from declarative-schema Definition processors) rather than a DTO -
  * that seam cannot use the DTO-based mapping below, only a regex over type keywords.
  */
-final class TypeMapper
+class TypeMapper
 {
     /**
+     * Whole seconds, as in MySQL. Magento cannot parse a date that has a fraction.
+     */
+    public const DATETIME = 'timestamp(0)';
+
+    /**
+     * CURRENT_TIMESTAMP as in MySQL: the time of the statement, not of the start of the transaction,
+     * and without the fraction of a second, which Postgres would round, possibly into the future.
+     */
+    public const NOW = "date_trunc('second', statement_timestamp()::timestamp)";
+
+    /**
      * Forward mapping: Magento DDL type constant -> bare Postgres type (no length/precision).
+     *
+     * @param string $ddlType
+     * @param array $options
+     * @return string
      */
     public function toPostgres(string $ddlType, array $options): string
     {
@@ -37,18 +55,30 @@ final class TypeMapper
             Table::TYPE_FLOAT => 'real',
             Table::TYPE_NUMERIC, Table::TYPE_DECIMAL => $this->numeric($options),
             Table::TYPE_DATE => 'date',
-            Table::TYPE_TIMESTAMP, Table::TYPE_DATETIME => 'timestamp',
+            Table::TYPE_TIMESTAMP, Table::TYPE_DATETIME => self::DATETIME,
             Table::TYPE_TEXT => $this->textOrVarchar($options),
             Table::TYPE_BLOB, Table::TYPE_VARBINARY => 'bytea',
             default => throw new \Zend_Db_Exception("Unsupported column type '$ddlType'"),
         };
     }
 
+    /**
+     * Check whether a column is unsigned
+     *
+     * @param array $options
+     * @return bool
+     */
     private function isUnsigned(array $options): bool
     {
         return !empty($options['UNSIGNED']);
     }
 
+    /**
+     * Get the type of a decimal column
+     *
+     * @param array $options
+     * @return string
+     */
     private function numeric(array $options): string
     {
         $precision = 10;
@@ -67,16 +97,44 @@ final class TypeMapper
         return sprintf('numeric(%d,%d)', $precision, $scale);
     }
 
+    /**
+     * Get the type of a text column by its length
+     *
+     * @param array $options
+     * @return string
+     */
     private function textOrVarchar(array $options): string
     {
-        $length = empty($options['LENGTH']) ? Table::DEFAULT_TEXT_SIZE : (int) $options['LENGTH'];
+        $length = $this->textSize($options['LENGTH'] ?? null);
         return $length <= 255 ? sprintf('varchar(%d)', $length) : 'text';
     }
 
     /**
+     * Table definitions may give a text size with a unit, such as "64k" or "16M".
+     *
+     * @param mixed $size
+     * @return int
+     */
+    private function textSize(mixed $size): int
+    {
+        $size = trim((string) $size);
+        $unit = match (strtolower(substr($size, -1))) {
+            'k' => 1024,
+            'm' => 1024 ** 2,
+            'g' => 1024 ** 3,
+            default => 1,
+        };
+        return (int) $size * $unit ?: Table::DEFAULT_TEXT_SIZE;
+    }
+
+    /**
+     * Get the MySQL type of a Postgres column
+     *
      * Reverse mapping: a live Postgres catalog type -> [DATA_TYPE, COLUMN_TYPE] the way
      * Magento core expects them from a MySQL DESCRIBE (e.g. 'int' not 'int4').
      *
+     * @param string $pgType
+     * @param string $completeType
      * @return array{0: string, 1: string}
      */
     public function toMagentoType(string $pgType, string $completeType): array
@@ -90,8 +148,9 @@ final class TypeMapper
             $pgType === 'numeric', $pgType === 'decimal' => $this->reverseNumeric($completeType),
             $pgType === 'float4', $pgType === 'real' => ['float', 'float'],
             $pgType === 'float8', $pgType === 'double precision' => ['double', 'double'],
-            $pgType === 'varchar', $pgType === 'bpchar', $pgType === 'citext' => $this->reverseVarchar($completeType),
+            $pgType === 'varchar', $pgType === 'bpchar' => $this->reverseVarchar($completeType),
             $pgType === 'text' => ['text', 'text'],
+            $pgType === 'timestamp' && str_starts_with($completeType, self::DATETIME) => ['datetime', 'datetime'],
             $pgType === 'timestamp', $pgType === 'timestamptz' => ['timestamp', 'timestamp'],
             $pgType === 'date' => ['date', 'date'],
             $pgType === 'bytea' => ['blob', 'blob'],
@@ -102,18 +161,14 @@ final class TypeMapper
     }
 
     /**
-     * toMagentoType()'s first tuple element is deliberately the raw MySQL-DESCRIBE-style
-     * name ('int', 'varchar', 'double', 'json', ...) - correct for describeTable()'s own
-     * DATA_TYPE field (real MySQL's describeTable() returns exactly these same native
-     * strings, not the abstract Table::TYPE_* constants, and other core code that
-     * introspects DATA_TYPE expects that). But Table::addColumn() enforces its own
-     * strict Table::TYPE_* whitelist and throws "Invalid column data type" on anything
-     * else - a real, live-verified failure hit via createTableByDdl() (used by e.g.
-     * Catalog\Setup\Patch\Schema\EnableSegmentation to clone catalog_category_product_index
-     * per store) feeding toMagentoType()'s raw output straight into addColumn() without
-     * this translation step. Mirrors what Mysql::getColumnCreateByDescribe() ->
-     * _getColumnTypeByDdl() does for the same describeTable()-to-addColumn() handoff on
-     * the stock MySQL adapter.
+     * Get the Table::TYPE_* constant of a MySQL type
+     *
+     * Core expects the native name ('int', 'varchar', 'double') from describeTable(), and toMagentoType() gives it.
+     * Table::addColumn() accepts only its own constants. createTableByDdl() reads one and writes the other, so it needs
+     * this step, as Mysql::getColumnCreateByDescribe() does with _getColumnTypeByDdl().
+     *
+     * @param string $rawType
+     * @return string
      */
     public function ddlTypeForRawType(string $rawType): string
     {
@@ -126,6 +181,12 @@ final class TypeMapper
         };
     }
 
+    /**
+     * Get the MySQL type of a numeric column
+     *
+     * @param string $completeType
+     * @return array
+     */
     private function reverseNumeric(string $completeType): array
     {
         if (preg_match('/numeric\((\d+),(\d+)\)/', $completeType, $m)) {
@@ -134,6 +195,12 @@ final class TypeMapper
         return ['decimal', 'decimal(10,0)'];
     }
 
+    /**
+     * Get the MySQL type of a text column
+     *
+     * @param string $completeType
+     * @return array
+     */
     private function reverseVarchar(string $completeType): array
     {
         if (preg_match('/\((\d+)\)/', $completeType, $m)) {
@@ -149,6 +216,10 @@ final class TypeMapper
      * StringBinary each append their own), and 'int' widens to bigint when unsigned for
      * the same reason the Table-DDL forward mapping does: MySQL's unsigned int range
      * doesn't fit Postgres' signed integer.
+     *
+     * @param string $type
+     * @param bool $unsigned
+     * @return string
      */
     public function declarativeTypeToPostgres(string $type, bool $unsigned = false): string
     {
@@ -162,7 +233,7 @@ final class TypeMapper
             'double' => 'double precision',
             'text', 'mediumtext', 'longtext' => 'text',
             'blob', 'mediumblob', 'longblob' => 'bytea',
-            'datetime', 'timestamp' => 'timestamp',
+            'datetime', 'timestamp' => self::DATETIME,
             'date' => 'date',
             'char' => 'char',
             'varchar' => 'varchar',
@@ -195,11 +266,24 @@ final class TypeMapper
             ['/\bDOUBLE(\s+PRECISION)?\b/i', 'double precision'],
             ['/\bFLOAT\b(\s*\(\s*\d+\s*(,\s*\d+\s*)?\))?/i', 'real'],
             ['/\bDECIMAL\b/i', 'numeric'],
-            ['/\bDATETIME\b/i', 'timestamp'],
+            ['/(?<!["`\'])\b(?:DATETIME|TIMESTAMP)\b(?!\s*\()/i', self::DATETIME],
             ['/\bLONGTEXT\b|\bMEDIUMTEXT\b|\bTINYTEXT\b/i', 'text'],
             ['/\bLONGBLOB\b|\bMEDIUMBLOB\b|\bBLOB\b|\bVARBINARY\s*\(\s*\d+\s*\)|\bBINARY\s*\(\s*\d+\s*\)/i', 'bytea'],
             ['/\bJSON\b/i', 'jsonb'],
             ['/\bBOOLEAN\b|\bbool\b/i', 'smallint'],
         ];
+    }
+
+    /**
+     * A column default as Postgres reports it, written the way Magento declares it.
+     *
+     * @param string|null $default
+     * @return string|null
+     */
+    public static function declaredDefault(?string $default): ?string
+    {
+        return $default !== null && preg_match("/^date_trunc\('second'(?:::text)?, \(?statement_timestamp\(\)\)?::timestamp(?: without time zone)?\)$/i", $default)
+            ? 'CURRENT_TIMESTAMP'
+            : $default;
     }
 }

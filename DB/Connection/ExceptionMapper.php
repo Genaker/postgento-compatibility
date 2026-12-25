@@ -15,7 +15,7 @@ use Magento\Framework\DB\Adapter\TableNotFoundException;
  * matches on these specific exception types, not on the raw driver error - so a Postgres
  * SQLSTATE has to be mapped to the same typed exceptions the MySQL adapter would throw.
  */
-final class ExceptionMapper
+class ExceptionMapper
 {
     private const SQLSTATE_MAP = [
         '23505' => DuplicateException::class,
@@ -26,6 +26,12 @@ final class ExceptionMapper
         '57P01' => ConnectionException::class,
     ];
 
+    /**
+     * Turn a Postgres error into the exception that core expects
+     *
+     * @param \Exception $e
+     * @return \Exception
+     */
     public function map(\Exception $e): \Exception
     {
         $previous = $e->getPrevious();
