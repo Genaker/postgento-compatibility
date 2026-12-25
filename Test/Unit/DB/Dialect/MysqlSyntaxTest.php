@@ -63,6 +63,32 @@ class MysqlSyntaxTest extends TestCase
                 'DELETE FROM `t_cl` WHERE version_id < 3 LIMIT 100',
                 'DELETE FROM "t_cl" WHERE ctid = ANY (ARRAY(SELECT ctid FROM "t_cl" WHERE version_id < 3 LIMIT 100))',
             ],
+            'view with the rights of its reader' => [
+                "CREATE\n SQL SECURITY INVOKER\n VIEW v\n AS SELECT 1",
+                "CREATE VIEW v WITH (security_invoker = true)\n AS SELECT 1",
+            ],
+            'view of a dump' => [
+                'CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY INVOKER VIEW `v` AS SELECT 1',
+                'CREATE VIEW "v" WITH (security_invoker = true) AS SELECT 1',
+            ],
+            'group_concat' => [
+                "SELECT GROUP_CONCAT(id), GROUP_CONCAT(DISTINCT t.a), GROUP_CONCAT(CONCAT(a,'(') ORDER BY b DESC SEPARATOR '; ')",
+                "SELECT string_agg((id)::text, ','), string_agg(DISTINCT (t.a)::text, ','), string_agg((CONCAT(a,'('))::text, '; ' ORDER BY b DESC)",
+            ],
+            'group_concat of sorted distinct values' => [
+                'SELECT GROUP_CONCAT(DISTINCT qty ORDER BY qty DESC)',
+                "SELECT array_to_string(array_agg(DISTINCT qty ORDER BY qty DESC), ',')",
+            ],
+            'total as a whole condition' => [
+                'SELECT 1 WHERE (a > 0 AND SUM(IF(b = 0, 0, 1))) OR COUNT(*) OR SUM(a) > 1 AND a BETWEEN 1 AND SUM(b) OR IF(a = 1 AND COUNT(*), 1, 0) = 1',
+                'SELECT 1 WHERE (a > 0 AND (SUM(IF(b = 0, 0, 1)) <> 0)) OR (COUNT(*) <> 0) OR SUM(a) > 1 AND a BETWEEN 1 AND SUM(b) OR IF(a = 1 AND (COUNT(*) <> 0), 1, 0) = 1',
+            ],
+            'reserved word as the name of a table' => [
+                'SELECT is.code FROM `source` AS `is` WHERE is.enabled = 1 AND this.is.a IS NULL OR 1 IN (order.id)',
+                'SELECT "is".code FROM "source" AS "is" WHERE "is".enabled = 1 AND this.is.a IS NULL OR 1 IN ("order".id)',
+            ],
+            'cast to char' => ["SELECT CAST(f(a, '$.x') AS CHAR), 'as char)'", "SELECT CAST(f(a, '$.x') AS text), 'as char)'"],
+            'binary comparison' => ['WHERE (BINARY s.code <> BINARY `i`.`code`)', 'WHERE (s.code::text <> "i"."code"::text)'],
             'insert ignore' => ['INSERT IGNORE INTO t (a) VALUES (?)', 'INSERT INTO t (a) VALUES (?) ON CONFLICT DO NOTHING'],
             'match with a mode' => [
                 "MATCH (title, content) AGAINST ('a b' IN BOOLEAN MODE)",

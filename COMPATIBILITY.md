@@ -26,12 +26,18 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | `SHOW TABLES`, `SHOW TRIGGERS`, `information_schema.TRIGGERS` | Do not exist or look different | Read from the Postgres catalog: `QueryRewriter` |
 | `DROP TRIGGER name` | Also needs the table | The table is looked up: `QueryRewriter`. `CREATE TRIGGER` written by hand is not translated; use `createTrigger()` |
 | `EXPLAIN` answers with a `rows` column; the product grid reads it to limit counting | Answers with text | The function `pgcompat_explain()` returns that column: `QueryRewriter` |
-| `GROUP_CONCAT`, `FIELD()` | Do not exist | New methods of `Magento\Framework\DB\Adapter\SqlDialectInterface` |
+| `GROUP_CONCAT`, `FIELD()` | Do not exist | `GROUP_CONCAT` with `DISTINCT`, `ORDER BY` and `SEPARATOR` becomes `string_agg()`: `MysqlSyntax`. For `FIELD()` there is a method of `Magento\Framework\DB\Adapter\SqlDialectInterface` |
+| `CREATE SQL SECURITY INVOKER VIEW` | Syntax error, so a shop with warehouses (MSI) could not be installed | `WITH (security_invoker = true)`: `MysqlSyntax` |
+| `BINARY sku = 'a'`, `CAST(id AS CHAR)` | Syntax error; `CHAR` is one character | Compared as `text`, where case matters: `MysqlSyntax` |
+| A table alias that is a word of the language: `is.source_code` | Syntax error | The alias gets quotes: `MysqlSyntax` |
 
 ## Same query, different rules
 
 | Behavior in MySQL | Postgres | Solution |
 |---|---|---|
+| A condition is a number: `MAX(a = 1) = 1`, `WHERE is_available = 1` for `(a AND b) AS is_available` | Error | The database gets `max`, `min`, `sum` of a condition and its comparison with a number: `CompatBootstrap` |
+| A total is a condition: `a > 0 AND SUM(qty)` | Error | `<> 0` is added: `MysqlSyntax` |
+| One expression has a total and other columns: `SUM(qty) * price` | Error | `any_value()` is added around the other columns: `SelectAdjuster` |
 | `GROUP BY` allows other columns in the result | Error | `any_value()` is added when the select is turned into SQL: `SelectAdjuster`. Some core queries were changed to use `MIN`/`MAX` |
 | `HAVING` can use an alias (`orders_count > 0`) | Error | The alias is replaced with its expression: `SelectAdjuster` |
 | `HAVING` can use a column that is not grouped | Error | `any_value()` is added: `SelectAdjuster` |
@@ -59,7 +65,7 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | `'0000-00-00 00:00:00'` is a date | Error | `1970-01-01 00:00:00`: `MysqlSyntax` |
 | A date chosen by `CASE` can be written to a date column | Error, the result is text | Converted to a date: `BindCoercer` |
 | A number column can be compared with a text column | Error | The query is repeated with both compared as text: `RejectedSyntax` |
-| A column can be a condition: `WHERE (qty)` | Error | The query is repeated with `<> 0`: `RejectedSyntax` |
+| A column can be a condition: `WHERE (qty)`, `CASE WHEN required AND ...` | Error | The query is repeated with `<> 0`: `RejectedSyntax` |
 | A text that is too long is cut | Error | Cut to the length of the column: `BindCoercer` |
 | A table alias with capital letters works without quotes | Read in lower case and not found | The select is repeated with quotes around the alias: `MixedCaseAliases` |
 | Rows without `ORDER BY` usually come in primary key order | An updated row moves to another place | The primary key of the first table is added to the order, also to decide between equal rows: `PostgresSelect`. SQL written by hand is not |
@@ -74,6 +80,8 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | A `NULL` id in an insert gets the next number | Error | Replaced with `DEFAULT`: `Postgres::insertOnDuplicate()` |
 | Dropping a column only removes it from an index over several columns | The whole index is dropped | The index is created again without the column: `Postgres::dropColumn()` |
 | `AUTO_INCREMENT` follows ids that were inserted by hand | The sequence does not move | Moved forward after the insert: `IdentitySynchronizer` |
+| `lastInsertId()` after an insert with a given id returns that id | An error if the connection has not used the sequence yet, and it cancels the whole transaction | The id is read from the insert: `IdentitySynchronizer` |
+| A column can change its type while a view reads it | Error | The view is dropped and created again in one step: `CompatBootstrap` |
 | `lastInsertId()` after an insert of several rows returns the first id | The last one. Queue messages were left out of their queue | All rows go in one statement with `RETURNING`, and the first id is remembered: `Postgres::insertMultiple()` |
 | An insert of several rows gets consecutive ids | Other inserts may take ids in between | Queue messages are saved one by one: `Compat\MysqlMq\SaveMessagesOneByOne` |
 | `AUTO_INCREMENT` also follows ids copied with `INSERT INTO t SELECT *` | The sequence does not move; updating catalog price rules failed | Moved forward: `IdentitySynchronizer` |
@@ -99,7 +107,8 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 
 On the first connection the module creates these functions in the `public` schema:
 `IF`, `IFNULL`, `FIND_IN_SET`, `UTC_TIMESTAMP`, `TIMEDIFF`, `TIME_TO_SEC`, `UNIX_TIMESTAMP`, `GET_LOCK`, `RELEASE_LOCK`, `IS_USED_LOCK`,
-`PGCOMPAT_EXPLAIN`, and `ROUND` for floating-point numbers.
+`JSON_EXTRACT`, `JSON_UNQUOTE`, `PGCOMPAT_EXPLAIN`, and `ROUND` for floating-point numbers. For conditions used as numbers
+it creates `MAX`, `MIN` and `SUM` of a `boolean`, and the operators `=` and `<>` between a `boolean` and an `integer`.
 It also installs the `citext` and `pg_trgm` extensions. The database user must be allowed to do both.
 
 A database function is the simplest fix when only the function is missing: core and extensions keep their SQL.
@@ -107,7 +116,7 @@ It cannot help with syntax or with `GROUP BY` and `HAVING`, because Postgres rej
 runs. We use plain SQL functions, not a compiled Postgres extension, because managed hosting such as Amazon RDS
 does not allow installing your own.
 
-Next candidates: `DATE_FORMAT`, `DATEDIFF`, `FIELD`, `SUBSTRING_INDEX`, and a simple `GROUP_CONCAT`.
+Next candidates: `DATE_FORMAT`, `DATEDIFF`, `FIELD` and `SUBSTRING_INDEX`.
 
 ## Search in the admin
 

@@ -30,11 +30,16 @@ class RejectedSyntax
         if (preg_match('/operator does not exist: (.+?) (=|<>) (.+)$/m', $error, $m)) {
             return $this->compareAsText($sql, $m[2], $error);
         }
-        if (preg_match('/argument of (?:WHERE|AND|OR|NOT|HAVING) must be type boolean, not type (.+)$/m', $error, $m)) {
+        if (preg_match('/argument of (?:WHERE|AND|OR|NOT|HAVING|CASE\/WHEN|JOIN\/ON) must be type boolean, not type (.+)$/m', $error, $m)) {
             return $this->compareWithZero($sql, trim($m[1]), $error);
         }
-        if (preg_match('/column "(\w+)" does not exist/', $error, $m)) {
-            return $this->changed($sql, '/((?:=|<>|!=)\s*)"' . $m[1] . '"(?!\s*\.)/', '${1}' . PgIdentifier::quoteValue($m[1]));
+        if (preg_match('/column "([^"\n]+)" does not exist/', $error, $m)) {
+            $value = PgIdentifier::quoteValue($m[1]);
+            return $this->changed(
+                $sql,
+                '/((?:=|<>|!=)\s*)"' . preg_quote($m[1], '/') . '"(?!\s*\.)/',
+                '${1}' . addcslashes($value, '\\$')
+            );
         }
         return null;
     }
@@ -62,10 +67,14 @@ class RejectedSyntax
         }
         // MySQL reads a text as the number it starts with.
         $number = $isText ? "COALESCE(substring(\\1 from '^\s*([-+]?\d+\.?\d*)')::numeric, 0)" : '\\1';
+        // The column is a whole condition: alone in brackets that do not belong to a function, or after a word.
+        $before = '(?:(?<![\w"])|(?<=\bWHEN)|(?<=\bWHERE)|(?<=\bAND)|(?<=\bOR)|(?<=\bNOT)|(?<=\bON))\(\s*'
+            . '|\b(?:WHEN|WHERE|HAVING|AND|OR|NOT|ON)\s+|\(\s*(?=' . $name . '\s+(?:AND|OR)\b)';
         return $this->changed(
             $sql,
-            '/(?<=\()(' . $name . ')(?=\))/',
-            str_replace('\\1', '${1}', $number) . ' <> 0'
+            '/\bBETWEEN\s+\S+\s+AND\b(*SKIP)(*FAIL)|(' . $before . ')(' . $name . ')'
+                . '(?=\s*(?:\)|$|(?:AND|OR|THEN|GROUP|ORDER|LIMIT)\b))/i',
+            '${1}(' . str_replace('\\1', '${2}', $number) . ' <> 0)'
         );
     }
 

@@ -97,6 +97,7 @@ class SqlExpressions implements ResetAfterRequestInterface
     {
         $true = $this->unboundedValue($true);
         $false = $this->unboundedValue($false);
+        [$true, $false] = [$this->conditionToNumber($true, $false), $this->conditionToNumber($false, $true)];
         if ($expression instanceof \Zend_Db_Expr || $expression instanceof Select) {
             $sql = sprintf('CASE WHEN (%s) THEN %s ELSE %s END', $expression, $true, $false);
         } else {
@@ -118,6 +119,35 @@ class SqlExpressions implements ResetAfterRequestInterface
     public function isGenerated(string $sql): bool
     {
         return isset($this->generated[$sql]);
+    }
+
+    /**
+     * Turn a condition into 1 or 0 when the other result is a number: both must have one type
+     *
+     * @param mixed $value
+     * @param mixed $other
+     * @return mixed
+     */
+    private function conditionToNumber(mixed $value, mixed $other): mixed
+    {
+        if ($value instanceof Select || $other instanceof Select
+            || !is_numeric((string) $other) || is_numeric((string) $value)
+        ) {
+            return $value;
+        }
+        // What is inside of brackets, quotes and CASE does not decide what the whole expression returns.
+        $outer = preg_replace(
+            [
+                "/'[^']*+(?:''[^']*+)*+'/",
+                '/(\((?:[^()]++|(?1))*+\))/',
+                '/\bCASE\b(?:(?!\b(?:CASE|END)\b).)*+(?:(?R)(?:(?!\b(?:CASE|END)\b).)*+)*+\bEND\b/is',
+            ],
+            ["''", '()', 'x'],
+            (string) $value
+        );
+        return preg_match('/[=<>]|\b(?:AND|OR|IS|IN|LIKE|BETWEEN)\b/i', (string) $outer)
+            ? '(' . $value . ')::integer'
+            : $value;
     }
 
     /**

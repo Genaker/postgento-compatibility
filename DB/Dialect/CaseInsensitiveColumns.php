@@ -71,6 +71,24 @@ class CaseInsensitiveColumns
     }
 
     /**
+     * Finds the views that read a column: the statement that drops each one and the statement that creates it again.
+     *
+     * @param string $table
+     * @param string $column
+     * @return string
+     */
+    public static function viewsQuery(string $table, string $column): string
+    {
+        return "SELECT DISTINCT format('DROP VIEW %s', v.oid::regclass), format('CREATE VIEW %s%s AS %s', v.oid::regclass,"
+            . " ' WITH (' || array_to_string(v.reloptions, ', ') || ')', rtrim(pg_get_viewdef(v.oid), ';'))"
+            . ' FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid JOIN pg_class v ON v.oid = r.ev_class'
+            . ' JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid'
+            . " WHERE d.classid = 'pg_rewrite'::regclass AND v.relkind = 'v'"
+            . ' AND d.refobjid = to_regclass(' . PgIdentifier::quoteValue(PgIdentifier::quote($table)) . ')'
+            . ' AND a.attname = ' . PgIdentifier::quoteValue($column);
+    }
+
+    /**
      * Get the statements that convert a column
      *
      * @param string $table

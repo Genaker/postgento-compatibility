@@ -199,6 +199,21 @@ class MysqlBehaviourTest extends TestCase
         $this->assertSame(1, $this->connection->insert(self::TABLE, ['code' => 'count']));
     }
 
+    /**
+     * A new connection has not used any sequence yet, and an error would cancel the whole transaction.
+     */
+    public function testLastIdIsTheGivenOneAlsoInATransaction(): void
+    {
+        $this->connection->closeConnection();
+        $this->connection->beginTransaction();
+        $this->connection->insert(self::TABLE, ['id' => 700, 'code' => 'given']);
+        $this->assertSame(700, (int) $this->connection->lastInsertId(self::TABLE));
+        $this->connection->insertMultiple(self::TABLE, [['id' => 701, 'code' => 'a'], ['id' => 702, 'code' => 'b']]);
+        $this->connection->lastInsertId(self::TABLE);
+        $this->connection->commit();
+        $this->assertSame(['a', 'b', 'given'], $this->column('code', 'code'));
+    }
+
     public function testSeveralRowsGiveTheFirstId(): void
     {
         $this->assertSame(3, $this->connection->insertMultiple(self::TABLE, $this->codes('a', 'b', 'c')));

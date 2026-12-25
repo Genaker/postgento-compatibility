@@ -23,11 +23,10 @@ use Morozov\PgCompat\DB\Adapter\Pdo\Postgres;
  * - An aggregate without GROUP BY makes one row; the other columns take their value from any row.
  *
  * TODO: the added column breaks a sorted DISTINCT select used as a subquery that has to return one column.
- * TODO: columns inside an expression that also has an aggregate, such as "price * SUM(qty)", stay as they are.
  */
 class SelectAdjuster
 {
-    private const AGGREGATE = '(?:count|sum|min|max|avg|any_value|string_agg|array_agg|bool_and|bool_or|every'
+    private const AGGREGATE = '(?:count|sum|min|max|avg|any_value|string_agg|group_concat|array_agg|bool_and|bool_or|every'
         . '|bit_and|bit_or|stddev\w*|variance|var_\w+|jsonb?_(?:object_)?agg)';
 
     private const TEXT = "/'[^']*+(?:''[^']*+)*+'/";
@@ -105,6 +104,19 @@ class SelectAdjuster
             || ($connection instanceof Postgres && $connection->isGeneratedExpression($term)))
                 ? new \Zend_Db_Expr($term)
                 : $term;
+        $select->setPart(Select::COLUMNS, array_map(static function (array $entry) use ($connection): array {
+            [$table, $column, $alias] = $entry;
+            if (!is_string($column) || !$connection instanceof Postgres) {
+                return $entry;
+            }
+            // Zend takes the text before the last dot of a string for the name of a table.
+            foreach ([$column, $table . '.' . $column] as $text) {
+                if ($connection->isGeneratedExpression($text)) {
+                    return ['', new \Zend_Db_Expr($text), $alias];
+                }
+            }
+            return $entry;
+        }, $select->getPart(Select::COLUMNS)));
         $select->setPart(Select::GROUP, array_map($convert, $select->getPart(Select::GROUP)));
         $select->setPart(Select::ORDER, array_map(
             static fn ($term) => is_array($term) ? [$convert($term[0]), $term[1]] : $term,
@@ -465,6 +477,10 @@ class SelectAdjuster
                 array_push($columns, ...$this->wildcard($select, (string) $table));
                 continue;
             }
+            if ($column instanceof \Zend_Db_Expr && $this->hasAggregate((string) $column)) {
+                $columns[] = [$table, new \Zend_Db_Expr($this->ungroupedToAnyValue((string) $column)), $alias];
+                continue;
+            }
             $name = (string) ($alias ?? ($column instanceof \Zend_Db_Expr ? '' : $column));
             $needsValue = $column instanceof \Zend_Db_Expr
                 ? !$this->isGroupedName($name) && $this->expressionNeedsValue((string) $column)
@@ -567,23 +583,26 @@ class SelectAdjuster
     }
 
     /**
-     * TODO: a condition that also has an aggregate is left as it is.
+     * Take any value of the columns that are neither grouped nor inside an aggregate
      *
-     * @param string $having
+     * @param string $sql
      * @return string
      */
-    private function ungroupedToAnyValue(string $having): string
+    private function ungroupedToAnyValue(string $sql): string
     {
-        if (!$this->grouped || $this->hasAggregate($having)) {
-            return $having;
+        // These have columns that do not belong to the group.
+        if (preg_match('/\(\s*select\b|\b(?:over|filter)\s*\(|\bwithin\s+group\b/i', $sql)) {
+            return $sql;
         }
-        return (string) preg_replace_callback(
-            '/\'(?:[^\']|\'\')*\'|(?<![\w".])"?([a-z_]\w*)"?\."?(\w+)"?(?![\w".(])/i',
-            fn (array $match) => !isset($match[2]) || $this->isGrouped($match[1], $match[2])
-                ? $match[0]
-                : 'any_value(' . $match[0] . ')',
-            $having
-        );
+        $pattern = "/'[^']*+(?:''[^']*+)*+'"
+            . '|\b' . self::AGGREGATE . '\s*(\((?:[^()\']++|\'[^\']*+\'|(?1))*+\))'
+            . '|(?<![\w".])"?([a-z_]\w*)"?\."?(\w+)"?(?![\w".(])/i';
+        return preg_replace_callback(
+            $pattern,
+            fn (array $match) => !isset($match[3]) || $this->isGrouped($match[2], $match[3])
+                || $this->isDerived($match[2]) ? $match[0] : 'any_value(' . $match[0] . ')',
+            $sql
+        ) ?? $sql;
     }
 
     /**
@@ -601,7 +620,7 @@ class SelectAdjuster
         }
         $having = $this->replaceAliases($having, $this->aliases($select));
         if ($this->grouped || $hasAggregate) {
-            $select->setPart(Select::HAVING, [$this->ungroupedToAnyValue($having)]);
+            $select->setPart(Select::HAVING, [$this->grouped ? $this->ungroupedToAnyValue($having) : $having]);
             return;
         }
         $where = $select->getPart(Select::WHERE);

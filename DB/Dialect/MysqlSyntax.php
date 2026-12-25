@@ -28,7 +28,19 @@ class MysqlSyntax
         . '\bFIND_IN_SET\s*(\((?:[^()]++|(?1))*+\))'
         . '(?=\s*(?:[);]|$|(?:AND|OR|THEN|GROUP|HAVING|ORDER|LIMIT|UNION|FOR|(?:LEFT|INNER|CROSS)?\s*JOIN|WHERE)\b))/i';
 
-    private const NEEDS_WORK = '/`|\'0000-00-00|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
+    /** A sum or a number of rows as a whole condition: MySQL takes everything but 0 for true */
+    private const TOTAL_CONDITION = '/\bBETWEEN\s+\S+\s+AND\b(*SKIP)(*FAIL)|(\s(?:AND|OR|WHEN)\s+(?:NOT\s+)?)((?:SUM|COUNT)\s*(\((?:[^()]++|(?3))*+\)))'
+        . '(?=\s*(?:[),]|$|(?:AND|OR|THEN)\b))/i';
+
+    private const GROUP_CONCAT = '/\bGROUP_CONCAT\s*(\((?:[^()]++|(?1))*+\))/i';
+
+    /** What is put together, whether it is distinct, its order and the text between the parts */
+    private const GROUP_CONCAT_PARTS = '/^\(\s*(DISTINCT\s)?(.+?)(\sORDER\s+BY\s.+?)?(?:\sSEPARATOR\s+(\S+))?\s*\)$/is';
+
+    /** Words of the language that MySQL takes as the name of a table when a dot follows */
+    private const RESERVED_ALIAS = '\b(?:all|any|as|check|column|default|desc|do|end|for|group|in|is|offset|on|only|or|order|table|to|user|window)\.(?=[a-z_"`\x01])';
+
+    private const NEEDS_WORK = '/' . self::RESERVED_ALIAS . '|`|\'0000-00-00|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|\bGROUP_CONCAT\b|\b(?:AND|OR|WHEN)\s+(?:NOT\s+)?(?:SUM|COUNT)\s*\(|\bBINARY\s+[\w"`]|\bAS\s+CHAR\s*\)|\bSQL\s+SECURITY\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
 
     /** UPDATE table alias JOIN other ON condition SET alias.column = ... WHERE ... */
     private const UPDATE_JOIN = '/^\s*UPDATE\s+(?<table>\S+)(?:\s+(?:AS\s+)?(?<alias>(?!INNER\b|LEFT\b|RIGHT\b|CROSS\b|JOIN\b)\S+))?\s+(?:INNER\s+)?JOIN\s+'
@@ -66,6 +78,20 @@ class MysqlSyntax
 
         $masked = self::updateFrom($masked);
         $masked = preg_replace(self::FIND_IN_SET_CONDITION, '$0 > 0', $masked);
+        $masked = preg_replace(self::TOTAL_CONDITION, '$1($2 <> 0)', $masked);
+        $masked = preg_replace_callback(
+            '/(?<![\w.])' . self::RESERVED_ALIAS . '/i',
+            static fn (array $match) => PgIdentifier::quote(substr($match[0], 0, -1)) . '.',
+            $masked
+        );
+        $masked = preg_replace_callback(self::GROUP_CONCAT, static function (array $match): string {
+            preg_match(self::GROUP_CONCAT_PARTS, $match[1], $part, PREG_UNMATCHED_AS_NULL);
+            if ($part[1] !== null && $part[3] !== null) {
+                // Distinct values can be sorted only by themselves, so they may not be turned into text before.
+                return sprintf('array_to_string(array_agg(DISTINCT %s%s), %s)', $part[2], $part[3], $part[4] ?? "','");
+            }
+            return sprintf('string_agg(%s(%s)::text, %s%s)', $part[1], $part[2], $part[4] ?? "','", $part[3]);
+        }, $masked);
         // MySQL compares text without regard to case unless BINARY is given.
         $masked = preg_replace(
             [
@@ -74,7 +100,11 @@ class MysqlSyntax
                 '/\bREGEXP\b/i',
                 '/(?<!\()\s*\b(NOT\s+)?LIKE\b(?!\s+BINARY\b)/i',
                 '/\bLIKE\s+BINARY\b/i',
+                '/\bBINARY\s+([\w.\x01]+)/i',
                 '/\bINTERVAL\s+(\d+)\s+(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\b/i',
+                // CHAR without a length is one character in Postgres
+                '/\bAS\s+CHAR\s*\)/i',
+                '/^\s*CREATE\s+(OR\s+REPLACE\s+)?(?:[^\s()]+\s+)*?SQL\s+SECURITY\s+INVOKER\s+VIEW\s+(\S+)/i',
                 '/^(\s*)INSERT\s+IGNORE\s+(INTO\b.*?)[;\s]*$/is',
                 '/^\s*DELETE\s+FROM\s+(\S+)\s+((?:(?:WHERE|ORDER\s+BY)\b.*?)?)\s*\bLIMIT\s+(\d+)[;\s]*$/is',
             ],
@@ -85,7 +115,10 @@ class MysqlSyntax
                 // The cast lets dates and numbers be compared as text, as MySQL does.
                 '::text $1ILIKE',
                 'LIKE',
+                '$1::text',
                 "INTERVAL '$1 $2'",
+                'AS text)',
+                'CREATE $1VIEW $2 WITH (security_invoker = true)',
                 '$1INSERT $2 ON CONFLICT DO NOTHING',
                 'DELETE FROM $1 WHERE ctid = ANY (ARRAY(SELECT ctid FROM $1 $2 LIMIT $3))',
             ],

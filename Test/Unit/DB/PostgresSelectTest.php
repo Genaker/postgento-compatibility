@@ -138,6 +138,28 @@ class PostgresSelectTest extends TestCase
         $this->assertStringContainsString('GROUP BY ' . $range . ' ORDER BY any_value(CASE WHEN o.note', $sql);
     }
 
+    public function testKnownExpressionAmongTheColumnsIsNotQuoted(): void
+    {
+        $select = $this->select()->from(['o' => 'orders'], ['has_note' => 'CASE WHEN o.note > 0 THEN 1 ELSE 0 END'])
+            ->group('o.status');
+        $this->assertStringContainsString(
+            'SELECT any_value(CASE WHEN o.note > 0 THEN 1 ELSE 0 END) AS "has_note" FROM',
+            $this->sql($select)
+        );
+    }
+
+    public function testColumnsBesideAnAggregateTakeAnyValue(): void
+    {
+        $select = $this->select()->from(['o' => 'orders'], [
+            'status',
+            'total' => new \Zend_Db_Expr("SUM(o.a + (o.b)) * o.rate + o.status || 'o.x'"),
+            'part' => new \Zend_Db_Expr('o.a / SUM(o.a) OVER (PARTITION BY o.status)'),
+        ])->group('o.status');
+        $sql = $this->sql($select);
+        $this->assertStringContainsString("SUM(o.a + (o.b)) * any_value(o.rate) + o.status || 'o.x' AS", $sql);
+        $this->assertStringContainsString('o.a / SUM(o.a) OVER (PARTITION BY o.status) AS', $sql);
+    }
+
     public function testUnknownTextInOrderStaysQuoted(): void
     {
         $text = 'CASE WHEN (select 1) THEN 1 ELSE 0 END';

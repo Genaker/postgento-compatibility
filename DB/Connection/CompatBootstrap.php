@@ -34,6 +34,28 @@ class CompatBootstrap
         'timediff(timestamptz, timestamptz) RETURNS interval' => 'SELECT $1 - $2',
         'time_to_sec(interval) RETURNS numeric' => 'SELECT TRUNC(EXTRACT(EPOCH FROM $1))',
         'find_in_set(bigint, text) RETURNS integer' => 'SELECT find_in_set($1::text, $2)',
+        'json_extract(text, text) RETURNS text' => 'SELECT jsonb_path_query_first($1::jsonb, $2::jsonpath)::text',
+        'json_unquote(text) RETURNS text' =>
+            "SELECT CASE WHEN left($1, 1) = '\"' THEN $1::jsonb #>> '{}' ELSE $1 END",
+        'pgcompat_equal(boolean, integer) RETURNS boolean' => 'SELECT $1::integer = $2',
+        'pgcompat_not_equal(boolean, integer) RETURNS boolean' => 'SELECT $1::integer <> $2',
+        'pgcompat_max(integer, boolean) RETURNS integer' => 'SELECT GREATEST($1, $2::integer)',
+        'pgcompat_min(integer, boolean) RETURNS integer' => 'SELECT LEAST($1, $2::integer)',
+        'pgcompat_sum(bigint, boolean) RETURNS bigint' =>
+            'SELECT CASE WHEN $2 IS NULL THEN $1 ELSE COALESCE($1, 0) + $2::integer END',
+    ];
+
+    /** A condition is a number in MySQL, as in MAX(status = 1) = 1 */
+    private const AGGREGATES = [
+        'max(boolean)' => 'SFUNC = pgcompat_max, STYPE = integer, COMBINEFUNC = int4larger',
+        'min(boolean)' => 'SFUNC = pgcompat_min, STYPE = integer, COMBINEFUNC = int4smaller',
+        'sum(boolean)' => 'SFUNC = pgcompat_sum, STYPE = bigint',
+    ];
+
+    /** The same for a condition that a subquery returns, as in WHERE is_available = 1 */
+    private const OPERATORS = [
+        '=' => 'FUNCTION = pgcompat_equal, RESTRICT = eqsel, JOIN = eqjoinsel',
+        '<>' => 'FUNCTION = pgcompat_not_equal, RESTRICT = neqsel, JOIN = neqjoinsel',
     ];
 
     /**
@@ -154,7 +176,16 @@ class CompatBootstrap
      */
     private function version(): string
     {
-        return hash('sha256', json_encode([self::EXTENSIONS, self::FUNCTIONS, self::VOLATILE_FUNCTIONS]));
+        return hash(
+            'sha256',
+            json_encode([
+                self::EXTENSIONS,
+                self::FUNCTIONS,
+                self::AGGREGATES,
+                self::OPERATORS,
+                self::VOLATILE_FUNCTIONS,
+            ])
+        );
     }
 
     /**
@@ -191,6 +222,14 @@ class CompatBootstrap
                 "CREATE OR REPLACE FUNCTION $signature LANGUAGE sql IMMUTABLE PARALLEL SAFE AS \$\$ $body \$\$"
             );
         }
+        foreach (self::AGGREGATES as $signature => $definition) {
+            $connection->exec("CREATE OR REPLACE AGGREGATE $signature ($definition, PARALLEL = SAFE)");
+        }
+        foreach (self::OPERATORS as $name => $definition) {
+            // An operator has no CREATE OR REPLACE.
+            $connection->exec("DROP OPERATOR IF EXISTS $name (boolean, integer)");
+            $connection->exec("CREATE OPERATOR $name (LEFTARG = boolean, RIGHTARG = integer, $definition)");
+        }
         foreach (self::VOLATILE_FUNCTIONS as $signature => $body) {
             $connection->exec("CREATE OR REPLACE FUNCTION $signature VOLATILE AS \$\$ $body \$\$");
         }
@@ -223,9 +262,13 @@ class CompatBootstrap
     private function convertColumns(\PDO $connection, callable $onColumnConverted): void
     {
         foreach ($this->pendingColumns($connection) as [$table, $column, $type]) {
-            foreach (CaseInsensitiveColumns::convertStatements($table, $column, $type) as $sql) {
-                $connection->exec($sql);
-            }
+            // Postgres does not change a column that a view reads, so the views are created again.
+            $views = $connection->query(CaseInsensitiveColumns::viewsQuery($table, $column))->fetchAll(\PDO::FETCH_NUM);
+            $connection->exec(implode('; ', [
+                ...array_column($views, 0),
+                ...CaseInsensitiveColumns::convertStatements($table, $column, $type),
+                ...array_column($views, 1),
+            ]));
             $onColumnConverted($table);
         }
     }

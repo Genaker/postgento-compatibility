@@ -76,7 +76,7 @@ class MysqlSyntaxTest extends TestCase
     #[DataProvider('conditions')]
     public function testConditionFindsRows(string $condition, array $ids): void
     {
-        $sql = "SELECT id FROM pgcompat_syntax WHERE $condition ORDER BY id";
+        $sql = "SELECT id FROM pgcompat_syntax AS t WHERE $condition ORDER BY id";
         $this->assertEquals($ids, $this->connection->fetchCol($sql));
     }
 
@@ -84,7 +84,7 @@ class MysqlSyntaxTest extends TestCase
     {
         return [
             'value in a list' => ["FIND_IN_SET('12', options)", [1]],
-            'names in backticks' => ['`pgcompat_syntax`.`code` = \'a\'', [1]],
+            'names in backticks' => ['`t`.`code` = \'a\'', [1]],
             'empty text in double quotes' => ['options != ""', [1, 2]],
             'date in double quotes' => ['at < "2026-01-05"', [1]],
             'text in double quotes' => ['code = "b"', [2]],
@@ -93,6 +93,19 @@ class MysqlSyntaxTest extends TestCase
             'pattern' => ["code REGEXP '^[ab]$'", [1, 2]],
             'like on a date' => ["at LIKE '2026-01-1%'", [2]],
             'number as a condition' => ['(qty)', [1, 2]],
+            'number beside another condition' => ['CASE WHEN qty AND id > 1 THEN 1 ELSE 0 END = 1', [2]],
+            'total beside another condition' => [
+                '1 = (SELECT IF(MAX(o.id) > 1 AND COUNT(*), 1, 0) FROM pgcompat_syntax_other AS o WHERE o.id >= t.id)',
+                [1, 2],
+            ],
+            'path in double quotes' => ['code != "/media/a.jpg" AND id = 1', [1]],
+            'case matters with BINARY' => ["BINARY code = 'a' OR BINARY code = 'B'", [1]],
+            'column of a table named like a word of the language' => [
+                "id IN (SELECT is.id FROM pgcompat_syntax_other AS `is` WHERE is.code = 'x')",
+                [1],
+            ],
+            'number as text' => ["CAST(id AS CHAR) = '2'", [2]],
+            'value in JSON' => ["JSON_UNQUOTE(JSON_EXTRACT('{\"a\":{\"b\":\"c\"}}', '$.a.b')) = code", [3]],
             'IF' => ['IF(qty = 1, id, 0) > 1', [2]],
             'IFNULL' => ["IFNULL(at, '2030-01-01') > '2029-01-01'", [3]],
             'division by zero' => ['1 / NULLIF(qty, 0) IS NULL', [3]],
@@ -118,6 +131,36 @@ class MysqlSyntaxTest extends TestCase
                 static fn (Select $s) => $s->columns(['c' => $expr('COUNT(*)')])->columns(['small' => $expr('MIN(id)'), 'at'])
                     ->where('id = 1')->order('code'),
                 [['c' => 1, 'small' => 1, 'at' => '2026-01-01 00:00:00']],
+            ],
+            'column next to a total in one expression' => [
+                static fn (Select $s) => $s->columns(['qty', 'n' => $expr('SUM(t.id) * t.qty + 1')])->group('t.qty')
+                    ->order('qty'),
+                [['qty' => 0, 'n' => 1], ['qty' => 1, 'n' => 4]],
+            ],
+            'getCheckSql given as text to a grouped select' => [
+                static fn (Select $s, AdapterInterface $c) => $s
+                    ->columns(['qty', 'v' => (string) $c->getCheckSql("(t.qty = 1) AND SUM(t.id) OR (t.code IS NULL)", 1, 0)])
+                    ->group('t.qty')->order('qty'),
+                [['qty' => 0, 'v' => 0], ['qty' => 1, 'v' => 1]],
+            ],
+            'conditions are numbers' => [
+                static fn (Select $s) => $s->columns([
+                    'most' => $expr('MAX(id > 2)'), 'least' => $expr('MIN(id > 2)'), 'total' => $expr('SUM(id > 1)'),
+                ]),
+                [['most' => 1, 'least' => 0, 'total' => 2]],
+            ],
+            'condition of a subquery compared with a number' => [
+                static fn (Select $s, AdapterInterface $c) => $c->select()
+                    ->from(['s' => $s->columns(['id', 'big' => $expr('(id > 1 AND qty = 1)')])], ['id'])
+                    ->where('big = 1 AND big <> 0'),
+                [['id' => 2]],
+            ],
+            'GROUP_CONCAT' => [
+                static fn (Select $s) => $s->columns([
+                    'a' => $expr("GROUP_CONCAT(code ORDER BY id DESC SEPARATOR '; ')"),
+                    'b' => $expr('GROUP_CONCAT(DISTINCT qty ORDER BY qty)'),
+                ]),
+                [['a' => 'c; b; a', 'b' => '0,1']],
             ],
             'HAVING without groups' => [
                 static fn (Select $s) => $s->columns(['id', 'twice' => $expr('id * 2')])->having('twice > ?', 4),
@@ -247,6 +290,16 @@ class MysqlSyntaxTest extends TestCase
         $this->connection->dropIndex(self::TABLE, 'PGCOMPAT_SYNTAX_CODE');
         $this->connection->resetDdlCache(self::TABLE);
         $this->assertArrayNotHasKey('PGCOMPAT_SYNTAX_CODE', $this->connection->getIndexList(self::TABLE));
+    }
+
+    public function testViewWithTheRightsOfItsReaderIsCreated(): void
+    {
+        $this->connection->query('CREATE SQL SECURITY INVOKER VIEW `pgcompat_view` AS SELECT id, code FROM pgcompat_syntax');
+        try {
+            $this->assertSame('b', $this->connection->fetchOne("SELECT code FROM pgcompat_view WHERE id = 2"));
+        } finally {
+            $this->connection->query('DROP VIEW pgcompat_view');
+        }
     }
 
     public function testServiceStatementsRun(): void

@@ -75,6 +75,10 @@ class QueryRewriter
             // Postgres always enforces uniqueness; there is nothing to switch off around schema setup.
             return 'SELECT 1';
         }
+        if (preg_match('/^\s*SET\s+(?:SESSION\s+)?group_concat_max_len\s*=/i', $sql)) {
+            // string_agg() has no limit.
+            return 'SELECT 1';
+        }
         // VACUUM cannot run inside a transaction and Postgres does it by itself; the statistics are worth updating now.
         if (preg_match('/^\s*(?:OPTIMIZE|ANALYZE)\s+TABLE\s+(["`]?)(\w+)\1[;\s]*$/i', $sql, $m)) {
             return 'ANALYZE ' . $adapter->quoteIdentifier($m[2]);

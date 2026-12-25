@@ -35,15 +35,23 @@ class CompatBootstrapTest extends TestCase
     {
         $changed = [];
         (new CompatBootstrap())->ensure(
-            $this->connection('', [['customer_entity', 'email', 'character varying(255)']]),
+            $this->connection(
+                '',
+                [['customer_entity', 'email', 'character varying(255)']],
+                [['DROP VIEW v', 'CREATE VIEW v AS SELECT email FROM customer_entity']]
+            ),
             static function (string $table) use (&$changed) {
                 $changed[] = $table;
             }
         );
 
         $this->assertSame(['customer_entity'], $changed);
-        $this->assertContains('ALTER TABLE "customer_entity" ALTER COLUMN "email" TYPE citext', $this->executed);
-        $this->assertContains('COMMENT ON COLUMN "customer_entity"."email" IS \'varchar(255)\'', $this->executed);
+        $this->assertContains(
+            'DROP VIEW v; ALTER TABLE "customer_entity" ALTER COLUMN "email" TYPE citext; '
+            . 'COMMENT ON COLUMN "customer_entity"."email" IS \'varchar(255)\'; '
+            . 'CREATE VIEW v AS SELECT email FROM customer_entity',
+            $this->executed
+        );
     }
 
     public function testMissingPermissionIsReported(): void
@@ -61,14 +69,18 @@ class CompatBootstrapTest extends TestCase
         }
     }
 
-    private function connection(string $version, array $pending): \PDO
+    private function connection(string $version, array $pending, array $views = []): \PDO
     {
         $statement = $this->createStub(\PDOStatement::class);
         $statement->method('fetchColumn')->willReturn($version);
         $statement->method('fetchAll')->willReturn($pending);
+        $viewsStatement = $this->createStub(\PDOStatement::class);
+        $viewsStatement->method('fetchAll')->willReturn($views);
         $statement->method('fetch')->willReturn([$version, $pending ? 1 : 0]);
         $connection = $this->createStub(\PDO::class);
-        $connection->method('query')->willReturn($statement);
+        $connection->method('query')->willReturnCallback(
+            static fn (string $sql) => str_contains($sql, 'DROP VIEW') ? $viewsStatement : $statement
+        );
         $connection->method('exec')->willReturnCallback(function (string $sql) {
             $this->executed[] = $sql;
             return 0;

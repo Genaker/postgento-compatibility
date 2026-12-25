@@ -56,13 +56,15 @@ class IdentitySynchronizer
     }
 
     /**
-     * The column that the database numbers in a plain INSERT, so that the id can be read from its answer.
+     * Get the column whose value lastInsertId() has to give after an insert
+     *
+     * As in MySQL, that is the id of the row even when the statement gives it.
      *
      * @param AdapterInterface $adapter
      * @param string $sql
-     * @return string|null Null when the statement gives the id itself, or when the first row may not be a new one
+     * @return string|null Null when the first row may not be a new one, or when many rows are saved with their ids
      */
-    public function generatedColumn(AdapterInterface $adapter, string $sql): ?string
+    public function insertedIdColumn(AdapterInterface $adapter, string $sql): ?string
     {
         if (!preg_match('/^\s*INSERT\s+INTO\s+"?(\w+)"?\s*\(([^)]+)\)\s*VALUES\b/i', $sql, $m)
             || preg_match('/\bON\s+CONFLICT\b|\bRETURNING\b/i', $sql)
@@ -72,7 +74,7 @@ class IdentitySynchronizer
         foreach ($adapter->describeTable($m[1]) as $column => $info) {
             if (!empty($info['IDENTITY'])) {
                 $isGiven = preg_match('/(^|[\s",])' . preg_quote($column, '/') . '($|[\s",])/i', $m[2]);
-                return $isGiven ? null : $column;
+                return $isGiven && preg_match('/\)\s*,\s*\(/', $sql) ? null : $column;
             }
         }
         return null;
@@ -87,8 +89,12 @@ class IdentitySynchronizer
      * @param string|null $primaryKey
      * @return string
      */
-    public function resolveLastInsertId(\PDO $connection, AdapterInterface $adapter, ?string $tableName, ?string $primaryKey): string
-    {
+    public function resolveLastInsertId(
+        \PDO $connection,
+        AdapterInterface $adapter,
+        ?string $tableName,
+        ?string $primaryKey
+    ): string {
         $tableName = $tableName ? trim($tableName, '"') : null;
         if ($tableName) {
             if (!$primaryKey) {
@@ -100,24 +106,45 @@ class IdentitySynchronizer
                 }
             }
             if ($primaryKey) {
-                try {
-                    $id = $connection->query(
-                        'SELECT currval(pg_get_serial_sequence(' . $adapter->quote($tableName) . ', '
-                            . $adapter->quote($primaryKey) . '))'
-                    )->fetchColumn();
-                    if ($id) {
-                        return (string) $id;
-                    }
-                    // phpcs:ignore Magento2.CodeAnalysis.EmptyBlock
-                } catch (\Exception $e) {
-                    // No sequence for this column (or none currval'd yet in this session) - fall through.
+                $id = $this->readSequence(
+                    $connection,
+                    'SELECT currval(pg_get_serial_sequence(' . $adapter->quote($tableName) . ', '
+                        . $adapter->quote($primaryKey) . '))'
+                );
+                if ($id) {
+                    return $id;
                 }
             }
         }
-        try {
-            return (string) $connection->query('SELECT lastval()')->fetchColumn();
-        } catch (\Exception $e) {
-            return '0';
+        return $this->readSequence($connection, 'SELECT lastval()') ?? '0';
+    }
+
+    /**
+     * Read a sequence that this connection may not have used yet, which is an error in Postgres
+     *
+     * An error cancels the whole transaction, so inside of one the query gets a savepoint.
+     *
+     * @param \PDO $connection
+     * @param string $sql
+     * @return string|null
+     */
+    private function readSequence(\PDO $connection, string $sql): ?string
+    {
+        $isInTransaction = $connection->inTransaction();
+        if ($isInTransaction) {
+            $connection->exec('SAVEPOINT pgcompat_sequence');
         }
+        try {
+            $id = (string) $connection->query($sql)->fetchColumn();
+        } catch (\Exception $e) {
+            if ($isInTransaction) {
+                $connection->exec('ROLLBACK TO SAVEPOINT pgcompat_sequence');
+            }
+            $id = null;
+        }
+        if ($isInTransaction) {
+            $connection->exec('RELEASE SAVEPOINT pgcompat_sequence');
+        }
+        return $id;
     }
 }

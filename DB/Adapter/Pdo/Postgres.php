@@ -306,7 +306,7 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
         $returnsId = false;
         if ($isInsert) {
             $this->firstInsertedId = null;
-            $idColumn = $this->syncingIdentity ? null : $this->identitySynchronizer->generatedColumn($this, $sqlString);
+            $idColumn = $this->syncingIdentity ? null : $this->identitySynchronizer->insertedIdColumn($this, $sqlString);
             if ($idColumn !== null) {
                 // SQL written by hand may end with a semicolon, which would end the statement before RETURNING.
                 $sqlString = rtrim($sqlString, "; \t\n\r") . NonStrictInsert::RETURNING

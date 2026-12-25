@@ -79,14 +79,35 @@ class IdentitySynchronizerTest extends TestCase
         $this->assertSame('0', $this->sync->resolveLastInsertId($pdo, $adapter, 't', null));
     }
 
-    public function testReadsTheIdFromTheAnswerOnlyWhenTheDatabaseGivesIt(): void
+    public function testUnusedSequenceDoesNotCancelTheTransaction(): void
+    {
+        $pdo = $this->createMock(\PDO::class);
+        $pdo->method('inTransaction')->willReturn(true);
+        $pdo->method('query')->willThrowException(new \RuntimeException('not yet defined in this session'));
+        $sent = [];
+        $pdo->method('exec')->willReturnCallback(function (string $sql) use (&$sent) {
+            $sent[] = $sql;
+            return 0;
+        });
+
+        $adapter = $this->createMock(AdapterInterface::class);
+        $this->assertSame('0', $this->sync->resolveLastInsertId($pdo, $adapter, null, null));
+        $this->assertSame([
+            'SAVEPOINT pgcompat_sequence',
+            'ROLLBACK TO SAVEPOINT pgcompat_sequence',
+            'RELEASE SAVEPOINT pgcompat_sequence',
+        ], $sent);
+    }
+
+    public function testReadsTheIdOfTheInsertedRowFromTheAnswer(): void
     {
         $adapter = $this->createMock(AdapterInterface::class);
         $adapter->method('describeTable')->willReturn(['id' => ['IDENTITY' => true], 'code' => []]);
-        $column = fn (string $sql) => $this->sync->generatedColumn($adapter, $sql);
+        $column = fn (string $sql) => $this->sync->insertedIdColumn($adapter, $sql);
         $this->assertSame('id', $column('INSERT INTO "t" ("code") VALUES (?)'));
         $this->assertSame('id', $column('INSERT INTO t (code, parent_id) VALUES (?, ?)'));
-        $this->assertNull($column('INSERT INTO "t" ("id","code") VALUES (?, ?)'));
+        $this->assertSame('id', $column('INSERT INTO "t" ("id","code") VALUES (?, ?)'));
+        $this->assertNull($column('INSERT INTO "t" ("id","code") VALUES (?, ?), (?, ?)'));
         $this->assertNull($column('INSERT INTO "t" ("code") VALUES (?) ON CONFLICT DO NOTHING'));
         $this->assertNull($column('INSERT INTO "t" ("code") VALUES (?) RETURNING "id"'));
         $this->assertNull($column('INSERT INTO "t" ("code") SELECT "code" FROM "o"'));

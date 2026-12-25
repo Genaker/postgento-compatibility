@@ -36,7 +36,7 @@ class RejectedSyntaxTest extends TestCase
         $error = "ERROR:  argument of WHERE must be type boolean, not type integer\n$line\n"
             . str_repeat(' ', strrpos($line, 'order_incr')) . '^';
         $this->assertSame(
-            'SELECT 1 FROM "t" WHERE (order_increment_id <> 0)',
+            'SELECT 1 FROM "t" WHERE ((order_increment_id <> 0))',
             (new RejectedSyntax())->repair('SELECT 1 FROM "t" WHERE (order_increment_id)', $error)
         );
     }
@@ -47,7 +47,7 @@ class RejectedSyntaxTest extends TestCase
         $error = "ERROR:  argument of WHERE must be type boolean, not type integer\n$line\n"
             . str_repeat(' ', strrpos($line, 'qty')) . '^';
         $this->assertSame(
-            'SELECT 1 FROM "t" WHERE (qty <> 0) ORDER BY "a"',
+            'SELECT 1 FROM "t" WHERE ((qty <> 0)) ORDER BY "a"',
             (new RejectedSyntax())->repair('SELECT 1 FROM "t" WHERE (qty) ORDER BY "a"', $error)
         );
         $this->assertStringContainsString(
@@ -55,6 +55,33 @@ class RejectedSyntaxTest extends TestCase
             (string) (new RejectedSyntax())->repair(
                 'SELECT 1 FROM "t" WHERE (qty)',
                 str_replace('integer', 'character varying', $error)
+            )
+        );
+    }
+
+    public function testReadsColumnBesideOtherConditionsAsNumber(): void
+    {
+        $line = 'LINE 1: ... MAX(CASE WHEN o.required AND o.st...';
+        $error = "ERROR:  argument of AND must be type boolean, not type smallint\n$line\n"
+            . str_repeat(' ', strpos($line, 'o.required')) . '^';
+        $repair = static fn (string $sql) => (new RejectedSyntax())->repair($sql, $error);
+        $this->assertSame(
+            'SELECT MAX(CASE WHEN (o.required <> 0) AND o.status = 0 THEN 1 END), MAX(o.required) FROM "o"',
+            $repair('SELECT MAX(CASE WHEN o.required AND o.status = 0 THEN 1 END), MAX(o.required) FROM "o"')
+        );
+        $this->assertSame(
+            'SELECT IF((o.required <> 0) AND o.a BETWEEN 1 AND o.required, 1, 0) FROM "o"',
+            $repair('SELECT IF(o.required AND o.a BETWEEN 1 AND o.required, 1, 0) FROM "o"')
+        );
+    }
+
+    public function testReadsAnyDoubleQuotedValueAsText(): void
+    {
+        $this->assertSame(
+            'UPDATE "t" SET "value" = \'/media/a b$1.jpg\' WHERE "id" = 1',
+            (new RejectedSyntax())->repair(
+                'UPDATE "t" SET "value" = "/media/a b$1.jpg" WHERE "id" = 1',
+                'ERROR:  column "/media/a b$1.jpg" does not exist'
             )
         );
     }

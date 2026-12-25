@@ -57,6 +57,13 @@ class SqlExpressionsTest extends TestCase
             'CASE WHEN (1=1) THEN 1 ELSE 0 END',
             (string) $this->sql->check(new \Zend_Db_Expr('1=1'), '1', '0')
         );
+        $this->assertSame(
+            'CASE WHEN a THEN 0 ELSE (MAX(b) = 0 AND c IS NULL)::integer END',
+            (string) $this->sql->check('a', 0, 'MAX(b) = 0 AND c IS NULL')
+        );
+        foreach (['b + (c = 1)::integer', "CONCAT(b, ' = ')", 'CASE WHEN b = 1 THEN CASE WHEN c > 1 THEN d ELSE 1 END ELSE 2 END'] as $number) {
+            $this->assertSame("CASE WHEN a THEN $number ELSE 1 END", (string) $this->sql->check('a', $number, 1));
+        }
         $this->assertSame('COALESCE(x, 0)', (string) $this->sql->ifNull('x'));
         $this->assertSame(
             'COALESCE((x), y)',
