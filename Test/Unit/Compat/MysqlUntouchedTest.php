@@ -29,11 +29,12 @@ use Morozov\PgCompat\DB\Adapter\Pdo\Postgres as PostgresAdapter;
 use Morozov\PgCompat\DB\ConnectionFactory;
 use Morozov\PgCompat\DB\EngineResolver;
 use Morozov\PgCompat\DB\Postgres;
+use Morozov\PgCompat\DB\RequirePostgres;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * With the module installed on a MySQL store, Magento's own code has to run.
+ * When MySQL is allowed (see RequirePostgres), Magento's own code has to run.
  */
 class MysqlUntouchedTest extends TestCase
 {
@@ -46,7 +47,10 @@ class MysqlUntouchedTest extends TestCase
         $connection->method('getConnection')->willReturn($adapter);
         $objectManager = $this->createMock(ObjectManagerInterface::class);
         $objectManager->expects($this->once())->method('create')->with($created)->willReturn($connection);
-        $objectManager->method('get')->willReturn($this->createStub(DdlCache::class));
+        $objectManager->method('get')->willReturnMap([
+            [DdlCache::class, $this->createStub(DdlCache::class)],
+            [RequirePostgres::class, new RequirePostgres(true)],
+        ]);
 
         $this->assertSame($adapter, (new ConnectionFactory($objectManager))->create(['engine' => $engine]));
     }

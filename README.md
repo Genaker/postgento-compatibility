@@ -293,6 +293,8 @@ docker rm -f -v old-mysql
 ## Architecture (short)
 
 - `postgresql` / `postgres` / `pgsql` → `DB\Postgres` → `DB\Adapter\Pdo\Postgres` (`Zend_Db_Adapter_Pdo_Pgsql`). Does not extend Magento’s MySQL adapter.
+- Another database is refused with "Only PostgreSQL is available": `DB\RequirePostgres`. The argument `allowMysql` in
+  `app/etc/postgento/di.xml` switches the check off, without support for what comes then.
 
 ## Tests
 
