@@ -24,6 +24,7 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | The index check of the query log (`dev:query-log:enable --include-index-check=true`) reads the columns of `EXPLAIN` | Other columns; a query with named values stopped with an error | Reads the plan of Postgres: `QueryPlanAnalyzer` |
 | `OPTIMIZE TABLE`, `ANALYZE TABLE` | Syntax error | `ANALYZE`; Postgres frees the space by itself: `QueryRewriter` |
 | `SHOW TABLES`, `SHOW TRIGGERS`, `information_schema.TRIGGERS` | Do not exist or look different | Read from the Postgres catalog: `QueryRewriter` |
+| `DROP TRIGGER name` | Also needs the table | The table is looked up: `QueryRewriter`. `CREATE TRIGGER` written by hand is not translated; use `createTrigger()` |
 | `EXPLAIN` answers with a `rows` column; the product grid reads it to limit counting | Answers with text | The function `pgcompat_explain()` returns that column: `QueryRewriter` |
 | `GROUP_CONCAT`, `FIELD()` | Do not exist | New methods of `Magento\Framework\DB\Adapter\SqlDialectInterface` |
 

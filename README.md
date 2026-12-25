@@ -2,7 +2,7 @@
 
 The PostgreSQL adapter of [PostGento](https://github.com/Genaker/postgento), Magento on PostgreSQL.
 
-This is a fork of Kirill Morozov’s Magento PostgreSQL compatibility module (`Morozov_PgCompat`). It is a PostgreSQL adapter for Magento Open Source / [Mage-OS](https://github.com/mage-os/mageos-magento2). Magento still runs on MySQL by default; this module adds a native Postgres engine selected from `env.php` (`db/connection/default/engine`).
+This is a fork of Kirill Morozov’s Magento PostgreSQL compatibility module (`Morozov_PgCompat`). PostgreSQL is the only database of PostGento. MySQL and MariaDB are not supported; the module reads them only to [move an old shop](#move-a-mysql-store-to-postgres).
 
 ## Why Postgres instead of Magento’s MySQL
 
@@ -14,7 +14,7 @@ Magento treats the database as a dumb InnoDB store plus a separate OpenSearch cl
 - **Extensions** — `citext`, `pg_trgm`, `pgvector`, `uuid-ossp`, foreign data wrappers, logical replication. Install an extension; don’t wait for a Magento module to reinvent it in PHP.
 - **Admin that isn’t MySQL Workbench / phpMyAdmin** — [pgAdmin](https://www.pgadmin.org/), `psql`, and a query planner you can read. Magento’s MySQL tooling is the 2009 LAMP leftover.
 
-MySQL stays supported so existing shops don’t break. Postgres is the reason this module exists.
+Existing shops [move over with one command](#move-a-mysql-store-to-postgres).
 
 ## How it works with core
 
@@ -32,23 +32,19 @@ PostGento already contains the portable SQL the module needs, so there are no pa
 
 [COMPATIBILITY.md](COMPATIBILITY.md) lists every MySQL and Postgres difference we found and how it is solved.
 
-On a MySQL store the module does nothing: connection, locks and queries stay Magento's own.
-
 ## Install
 
 `composer install` in [PostGento](https://github.com/Genaker/postgento) installs this module. It needs the core changes made there and
 does not work on plain Magento or Mage-OS. An older version with patches for plain Magento is kept under the tag
 [`plain-magento`](https://github.com/Genaker/postgento-compatibility/tree/plain-magento).
 
-You need PHP with `pdo_pgsql` (and `pdo_mysql`
-if you still run MySQL) and Postgres 16 or newer. OpenSearch is the default catalog search; `Genaker_PgSearch` can replace
+You need PHP with `pdo_pgsql` and Postgres 16 or newer. `pdo_mysql` is needed to move an old shop. OpenSearch is the default catalog search; `Genaker_PgSearch` can replace
 it with Postgres.
 
-Postgres install (empty database; `model` stays `mysql4`):
+Install on an empty database (`model` in `app/etc/env.php` stays `mysql4`, `engine` is `postgresql`):
 
 ```bash
 bin/magento setup:install \
-  --db-engine=postgresql \
   --db-host=127.0.0.1 \
   --db-name=magento \
   --db-user=magento \
@@ -58,7 +54,7 @@ bin/magento setup:install \
   ...
 ```
 
-MySQL: `--db-engine=mysql`. Then `bin/magento indexer:reindex` and `bin/magento cache:flush`.
+Then `bin/magento indexer:reindex` and `bin/magento cache:flush`.
 
 On Postgres also collect statistics once, after the installation and after a large import (`postgento:migrate` does it
 itself). It takes seconds:
@@ -297,7 +293,6 @@ docker rm -f -v old-mysql
 ## Architecture (short)
 
 - `postgresql` / `postgres` / `pgsql` → `DB\Postgres` → `DB\Adapter\Pdo\Postgres` (`Zend_Db_Adapter_Pdo_Pgsql`). Does not extend Magento’s MySQL adapter.
-- `mysql` → Magento's own `Pdo\Mysql`; the module does not replace it.
 
 ## Tests
 
@@ -306,7 +301,7 @@ vendor/bin/phpunit -c dev/tests/unit/phpunit.xml.dist vendor/genaker/postgento-c
 ```
 
 The tests in `Test/Integration/DB` need a database. Run them before Magento's own integration tests: they take seconds
-and show which rule is broken. They also pass on MySQL, which is how the expected results were checked.
+and show which rule is broken. The expected results were checked on MySQL.
 
 | Test | What it checks |
 |---|---|

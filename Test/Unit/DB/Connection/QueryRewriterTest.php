@@ -73,6 +73,21 @@ class QueryRewriterTest extends TestCase
         );
     }
 
+    public function testTheTableOfADroppedTriggerIsFound(): void
+    {
+        $this->adapter->method('quote')->willReturnCallback(static fn ($value) => "'" . $value . "'");
+        $this->adapter->method('quoteIdentifier')->willReturnCallback(static fn ($name) => '"' . $name . '"');
+        $this->adapter->method('fetchOne')->willReturnCallback(
+            static fn (string $sql) => str_contains($sql, "'known'") ? 'sales_order' : false
+        );
+        $expected = 'DROP TRIGGER IF EXISTS "known" ON "sales_order"';
+        foreach (['DROP TRIGGER known', 'DROP TRIGGER `known`;', 'DROP TRIGGER IF EXISTS "known"'] as $sql) {
+            $this->assertSame($expected, $this->rewriter->rewrite($sql, $this->adapter));
+        }
+        $this->assertSame('SELECT 1', $this->rewriter->rewrite('DROP TRIGGER IF EXISTS other', $this->adapter));
+        $this->assertSame('DROP TRIGGER other', $this->rewriter->rewrite('DROP TRIGGER other', $this->adapter));
+    }
+
     public function testRecreatingTheDatabaseClearsTheSchema(): void
     {
         $this->assertSame(

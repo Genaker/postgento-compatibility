@@ -143,8 +143,9 @@ class QueryRewriter
             return 'SELECT pg_get_triggerdef(t.oid) AS "SQL Original Statement"
                 FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgname = ' . $adapter->quote(trim($m[1], ';"\'`'));
         }
-        if (preg_match('/^\s*DROP TRIGGER IF EXISTS\s+("?[A-Za-z0-9_]+"?)\s*$/i', $sql, $m)) {
-            $name = trim($m[1], '"');
+        // The name of a trigger is enough in MySQL, Postgres also needs the table.
+        if (preg_match('/^\s*DROP TRIGGER\s+(IF EXISTS\s+)?["`]?([A-Za-z0-9_]+)["`]?[;\s]*$/i', $sql, $m)) {
+            $name = $m[2];
             $table = $adapter->fetchOne(
                 'SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
                  WHERE t.tgname = ' . $adapter->quote($name) . ' AND NOT t.tgisinternal'
@@ -156,7 +157,7 @@ class QueryRewriter
                     $adapter->quoteIdentifier($table)
                 );
             }
-            return 'SELECT 1';
+            return $m[1] === '' ? $sql : 'SELECT 1';
         }
         return $sql;
     }
