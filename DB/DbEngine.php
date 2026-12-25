@@ -19,6 +19,11 @@ namespace Morozov\PgCompat\DB;
 class DbEngine
 {
     /**
+     * The value of --db-engine and of 'engine' in app/etc/env.php
+     */
+    public const NAME = 'postgresql';
+
+    /**
      * Check whether a connection configuration means Postgres
      *
      * @param array $config

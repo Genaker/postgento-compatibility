@@ -24,6 +24,9 @@ PostGento already contains the portable SQL the module needs, so there are no pa
   `DB\Adapter\Pdo\Postgres` both implement the dialect interface.
 - `registration.php` registers the Postgres connection with `ConnectionAdapterRegistrar`, so `setup:install` can use it
   before module configuration is loaded.
+- `Installer/` has the classes that make both installers ask for PostgreSQL. PostGento names them in
+  `setup/config/autoload/postgento.global.php` (`setup:install`) and `app/etc/postgento/di.xml` (`install`), so the files of
+  Mage-OS stay as they are.
 - MySQL-only session settings (`max_heap_table_size`, `max_allowed_packet`, `UNIQUE_CHECKS`) are skipped on Postgres by
   plugins under `Compat/` and by the adapter.
 
