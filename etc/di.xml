@@ -22,6 +22,10 @@
     <preference for="Magento\AsynchronousOperations\Model\BulkStatus\CalculatedStatusSql"
                 type="Morozov\PgCompat\Compat\AsynchronousOperations\Model\BulkStatus\CalculatedStatusSql"/>
 
+    <type name="Magento\UrlRewrite\Model\Storage\DbStorage">
+        <plugin name="pgcompat_ignore_trailing_spaces_in_address"
+                type="Morozov\PgCompat\Compat\UrlRewrite\IgnoreTrailingSpacesInAddress"/>
+    </type>
     <type name="Magento\Catalog\Model\ResourceModel\Product">
         <plugin name="pgcompat_ignore_trailing_spaces_in_sku"
                 type="Morozov\PgCompat\Compat\Catalog\IgnoreTrailingSpacesInSku"/>
@@ -98,20 +102,6 @@
         <arguments>
             <argument name="queryProcessors" xsi:type="array">
                 <item name="groupBySafeStockStatus" xsi:type="object">Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeStockStatusQueryProcessor</item>
-            </argument>
-        </arguments>
-    </type>
-    <type name="Magento\Catalog\Model\ResourceModel\Product\Indexer\Price\PriceInterface">
-        <arguments>
-            <argument name="priceModifiers" xsi:type="array">
-                <item name="inventoryProductPriceIndexFilter" xsi:type="object">Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeProductPriceIndexFilter</item>
-            </argument>
-        </arguments>
-    </type>
-    <type name="Magento\Catalog\Model\ResourceModel\Product\Indexer\Price\BasePriceModifier">
-        <arguments>
-            <argument name="priceModifiers" xsi:type="array">
-                <item name="inventoryProductPriceIndexFilter" xsi:type="object">Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeProductPriceIndexFilter</item>
             </argument>
         </arguments>
     </type>

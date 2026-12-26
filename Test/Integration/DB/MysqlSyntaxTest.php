@@ -108,6 +108,10 @@ class MysqlSyntaxTest extends TestCase
             'value in JSON' => ["JSON_UNQUOTE(JSON_EXTRACT('{\"a\":{\"b\":\"c\"}}', '$.a.b')) = code", [3]],
             'IF' => ['IF(qty = 1, id, 0) > 1', [2]],
             'IFNULL' => ["IFNULL(at, '2030-01-01') > '2029-01-01'", [3]],
+            'distinct count of two columns leaves out empty values' => [
+                'id = 2 AND 2 = (SELECT COUNT(DISTINCT s.qty, s.at) FROM pgcompat_syntax AS s)',
+                [2],
+            ],
             'division by zero' => ['1 / NULLIF(qty, 0) IS NULL', [3]],
         ];
     }
@@ -300,6 +304,27 @@ class MysqlSyntaxTest extends TestCase
         } finally {
             $this->connection->query('DROP VIEW pgcompat_view');
         }
+    }
+
+    public function testZeroDateThatPhpHasReadIsStored(): void
+    {
+        $date = $this->connection->formatDate('0000-00-00 00:00:00');
+        $this->connection->update(self::TABLE, ['at' => $date], 'id = 1');
+        $this->assertStringStartsWith('1970-01-01', $this->pairs('at')[1]);
+    }
+
+    public function testTextTakesAnyCharacter(): void
+    {
+        $support = Bootstrap::getObjectManager()->create(\Magento\Ui\Model\ResourceModel\Utf8mb4Support::class);
+        $this->assertTrue($support->isColumnSupported('sales_order_status_history', 'comment'));
+        $this->assertFalse($support->isColumnSupported('sales_order_status_history', 'entity_id'));
+    }
+
+    public function testCustomerGroupIsFoundInAnyCase(): void
+    {
+        $select = $this->connection->select()->from('customer_group', 'customer_group_id')
+            ->where('customer_group_code = ?', 'general');
+        $this->assertEquals(1, $this->connection->fetchOne($select));
     }
 
     public function testServiceStatementsRun(): void

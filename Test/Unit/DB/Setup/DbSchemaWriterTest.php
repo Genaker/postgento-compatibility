@@ -11,6 +11,7 @@ use Magento\Framework\Setup\Declaration\Schema\Db\StatementAggregator;
 use Magento\Framework\Setup\Declaration\Schema\Db\StatementFactory;
 use Magento\Framework\Setup\Declaration\Schema\Dto\Column;
 use Magento\Framework\Setup\Declaration\Schema\Dto\Constraint;
+use Magento\Framework\Setup\Declaration\Schema\Dto\Constraints\Reference;
 use Magento\Framework\Setup\Declaration\Schema\DryRunLogger;
 use Morozov\PgCompat\DB\Ddl\MysqlToPostgres;
 use Morozov\PgCompat\DB\Dialect\NameResolver;
@@ -54,6 +55,21 @@ class DbSchemaWriterTest extends TestCase
                     . ' ALTER COLUMN "c" SET DEFAULT 0',
             ],
         ];
+    }
+
+    public function testColumnOfAKeyGetsTheTypeOfTheColumnThatIgnoresCase(): void
+    {
+        $key = 'CONSTRAINT `K` FOREIGN KEY (`source`) REFERENCES `inventory_source` (`source_code`) ON DELETE CASCADE';
+        $this->execute($this->writer()->createTable('t', 'default', ['`source` varchar(100) NOT NULL', $key], []));
+        $this->assertStringContainsString('"source" citext NOT NULL', $this->queries[0]);
+        $this->assertContains('COMMENT ON COLUMN "t"."source" IS \'varchar(100)\'', $this->queries);
+
+        $this->queries = [];
+        $this->execute($this->writer()->addElement('K', 'default', 't', $key, Reference::TYPE));
+        $this->assertStringContainsString(
+            'ALTER COLUMN "source" TYPE citext, ADD CONSTRAINT',
+            implode("\n", $this->queries)
+        );
     }
 
     public function testOnUpdateBecomesATrigger(): void

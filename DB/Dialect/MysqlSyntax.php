@@ -32,6 +32,9 @@ class MysqlSyntax
     private const TOTAL_CONDITION = '/\bBETWEEN\s+\S+\s+AND\b(*SKIP)(*FAIL)|(\s(?:AND|OR|WHEN)\s+(?:NOT\s+)?)((?:SUM|COUNT)\s*(\((?:[^()]++|(?3))*+\)))'
         . '(?=\s*(?:[),]|$|(?:AND|OR|THEN)\b))/i';
 
+    /** Counting several columns together. MySQL leaves out rows where one of them is empty */
+    private const COUNT_DISTINCT = '/\bCOUNT\s*\(\s*DISTINCT\s+((?:[^(),]++|(\((?:[^()]++|(?2))*+\)))+,(?:[^()]++|(?2))+)\)/i';
+
     private const GROUP_CONCAT = '/\bGROUP_CONCAT\s*(\((?:[^()]++|(?1))*+\))/i';
 
     /** What is put together, whether it is distinct, its order and the text between the parts */
@@ -40,7 +43,7 @@ class MysqlSyntax
     /** Words of the language that MySQL takes as the name of a table when a dot follows */
     private const RESERVED_ALIAS = '\b(?:all|any|as|check|column|default|desc|do|end|for|group|in|is|offset|on|only|or|order|table|to|user|window)\.(?=[a-z_"`\x01])';
 
-    private const NEEDS_WORK = '/' . self::RESERVED_ALIAS . '|`|\'0000-00-00|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|\bGROUP_CONCAT\b|\b(?:AND|OR|WHEN)\s+(?:NOT\s+)?(?:SUM|COUNT)\s*\(|\bBINARY\s+[\w"`]|\bAS\s+CHAR\s*\)|\bSQL\s+SECURITY\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
+    private const NEEDS_WORK = '/' . self::RESERVED_ALIAS . '|`|\'(?:0000-00-00|-0001-11-30)|@@(?:character_set|collation)_connection\b|\bCOUNT\s*\(\s*DISTINCT\b[^()]*[,(]|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|\bGROUP_CONCAT\b|\b(?:AND|OR|WHEN)\s+(?:NOT\s+)?(?:SUM|COUNT)\s*\(|\bBINARY\s+[\w"`]|\bAS\s+CHAR\s*\)|\bSQL\s+SECURITY\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
 
     /** UPDATE table alias JOIN other ON condition SET alias.column = ... WHERE ... */
     private const UPDATE_JOIN = '/^\s*UPDATE\s+(?<table>\S+)(?:\s+(?:AS\s+)?(?<alias>(?!INNER\b|LEFT\b|RIGHT\b|CROSS\b|JOIN\b)\S+))?\s+(?:INNER\s+)?JOIN\s+'
@@ -67,7 +70,8 @@ class MysqlSyntax
                 (bool) preg_match('/^"(?:\s*|\d{4}-\d\d-\d\d[^"]*)"$/', $text)
                     => "'" . substr($text, 1, -1) . "'",
                 // Postgres has no zero date; the required columns get the same date when there is no value.
-                (bool) preg_match('/^\'0000-00-00(?: 00:00:00)?\'$/', $text) => "'1970-01-01 00:00:00'",
+                // PHP turns a zero date into the last day of November before it.
+                (bool) preg_match('/^\'(?:0000-00-00|-0001-11-30)(?: 00:00:00)?\'$/', $text) => "'1970-01-01 00:00:00'",
                 default => $text,
             };
             return "\x01" . (count($quoted) - 1) . "\x01";
@@ -79,6 +83,7 @@ class MysqlSyntax
         $masked = self::updateFrom($masked);
         $masked = preg_replace(self::FIND_IN_SET_CONDITION, '$0 > 0', $masked);
         $masked = preg_replace(self::TOTAL_CONDITION, '$1($2 <> 0)', $masked);
+        $masked = preg_replace(self::COUNT_DISTINCT, 'COUNT(DISTINCT ($1)) FILTER (WHERE ($1) IS NOT NULL)', $masked);
         $masked = preg_replace_callback(
             '/(?<![\w.])' . self::RESERVED_ALIAS . '/i',
             static fn (array $match) => PgIdentifier::quote(substr($match[0], 0, -1)) . '.',
@@ -95,6 +100,8 @@ class MysqlSyntax
         // MySQL compares text without regard to case unless BINARY is given.
         $masked = preg_replace(
             [
+                '/@@character_set_connection\b/i',
+                '/@@collation_connection\b/i',
                 '/\bBINARY\s+(\S+)\s+REGEXP\b/i',
                 '/\bNOT\s+REGEXP\b/i',
                 '/\bREGEXP\b/i',
@@ -109,6 +116,8 @@ class MysqlSyntax
                 '/^\s*DELETE\s+FROM\s+(\S+)\s+((?:(?:WHERE|ORDER\s+BY)\b.*?)?)\s*\bLIMIT\s+(\d+)[;\s]*$/is',
             ],
             [
+                "'utf8mb4'",
+                "'utf8mb4_general_ci'",
                 '$1 ~',
                 '!~*',
                 '~*',

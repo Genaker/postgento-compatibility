@@ -44,6 +44,21 @@ class MysqlSyntaxTest extends TestCase
                 "a > '0000-00-00 00:00:00' OR b = '0000-00-00' OR c = 'since 0000-00-00'",
                 "a > '1970-01-01 00:00:00' OR b = '1970-01-01 00:00:00' OR c = 'since 0000-00-00'",
             ],
+            'zero date after PHP has read it' => ["VALUES ('-0001-11-30 00:00:00')", "VALUES ('1970-01-01 00:00:00')"],
+            'distinct count of several columns' => [
+                'SELECT COUNT(DISTINCT a.id, COALESCE(b.x, 1)), COUNT(DISTINCT a.id) FROM a',
+                'SELECT COUNT(DISTINCT (a.id, COALESCE(b.x, 1))) FILTER (WHERE (a.id, COALESCE(b.x, 1)) IS NOT NULL),'
+                . ' COUNT(DISTINCT a.id) FROM a',
+            ],
+            'distinct count of one expression' => ['COUNT(DISTINCT COALESCE(a, b)), `c`', 'COUNT(DISTINCT COALESCE(a, b)), "c"'],
+            'distinct count that starts with an expression' => [
+                'COUNT(DISTINCT COALESCE(a, 1), b)',
+                'COUNT(DISTINCT (COALESCE(a, 1), b)) FILTER (WHERE (COALESCE(a, 1), b) IS NOT NULL)',
+            ],
+            'character set of the connection' => [
+                'SELECT @@character_set_connection AS charset, @@collation_connection AS collation',
+                "SELECT 'utf8mb4' AS charset, 'utf8mb4_general_ci' AS collation",
+            ],
             'update with a join' => [
                 'UPDATE `a` INNER JOIN `b` AS `x` ON x.id = `a`.`id` SET `a`.`v` = COALESCE(x.v, x.w = 1), a.w = 2',
                 'UPDATE "a" SET "v" = COALESCE(x.v, x.w = 1), w = 2 FROM "b" AS "x" WHERE (x.id = "a"."id")',

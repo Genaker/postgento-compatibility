@@ -21,8 +21,16 @@ class CaseInsensitiveColumns
         'cms_block' => ['identifier'],
         'cms_page' => ['identifier'],
         'customer_entity' => ['email'],
+        'customer_group' => ['customer_group_code'],
         'directory_country_region' => ['code', 'default_name'],
         'directory_country_region_name' => ['name'],
+        'inventory_low_stock_notification_configuration' => ['source_code', 'sku'],
+        'inventory_reservation' => ['sku', 'source_code'],
+        'inventory_shipment_source' => ['source_code'],
+        'inventory_source' => ['source_code'],
+        'inventory_source_carrier_link' => ['source_code'],
+        'inventory_source_item' => ['sku', 'source_code'],
+        'inventory_source_stock_link' => ['source_code'],
         'newsletter_subscriber' => ['subscriber_email'],
         'quote' => ['customer_email'],
         'sales_order' => ['customer_email'],
@@ -30,7 +38,23 @@ class CaseInsensitiveColumns
         'url_rewrite' => ['request_path'],
     ];
 
+    /** The indexer of the warehouses creates a table for every stock */
+    private const STOCK_INDEX = '/(?:^|_)inventory_stock_\d+(?:_[a-z]+)?$/';
+
     private const DEFAULT_TYPE = 'varchar(64)';
+
+    /**
+     * Whether a column is compared without regard to case
+     *
+     * @param string $table
+     * @param string $column
+     * @return bool
+     */
+    public static function has(string $table, string $column): bool
+    {
+        return in_array($column, self::COLUMNS[$table] ?? [], true)
+            || ($column === 'sku' && preg_match(self::STOCK_INDEX, $table) === 1);
+    }
 
     /**
      * Finds the listed columns that still have to be converted.
@@ -39,16 +63,10 @@ class CaseInsensitiveColumns
      */
     public static function pendingQuery(): string
     {
-        $names = [];
-        foreach (self::COLUMNS as $table => $columns) {
-            foreach ($columns as $column) {
-                $names[] = sprintf("('%s', '%s')", $table, $column);
-            }
-        }
         return 'SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod)'
             . ' FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid'
             . " WHERE c.relnamespace = to_regnamespace('public') AND c.relkind = 'r'"
-            . " AND a.atttypid = to_regtype('varchar') AND (c.relname, a.attname) IN (" . implode(', ', $names) . ')';
+            . " AND a.atttypid = to_regtype('varchar') AND (c.relname, a.attname) IN (" . self::names() . ')';
     }
 
     /**
@@ -58,16 +76,50 @@ class CaseInsensitiveColumns
      */
     public static function anyPendingExpression(): string
     {
+        return '(EXISTS (SELECT 1 FROM (VALUES ' . self::names() . ') AS listed(table_name, column_name)'
+            . " JOIN pg_attribute a ON a.attrelid = to_regclass('public.' || quote_ident(listed.table_name))"
+            . ' AND a.attname = listed.column_name::name'
+            . " WHERE a.atttypid = to_regtype('varchar') AND NOT a.attisdropped))::integer";
+    }
+
+    /**
+     * Get the names of the listed columns for SQL
+     *
+     * @return string
+     */
+    private static function names(): string
+    {
         $names = [];
         foreach (self::COLUMNS as $table => $columns) {
             foreach ($columns as $column) {
                 $names[] = sprintf("('%s', '%s')", $table, $column);
             }
         }
-        return '(EXISTS (SELECT 1 FROM (VALUES ' . implode(', ', $names) . ') AS listed(table_name, column_name)'
-            . " JOIN pg_attribute a ON a.attrelid = to_regclass('public.' || quote_ident(listed.table_name))"
-            . ' AND a.attname = listed.column_name::name'
-            . " WHERE a.atttypid = to_regtype('varchar') AND NOT a.attisdropped))::integer";
+        return implode(', ', $names);
+    }
+
+    /**
+     * Finds the foreign keys of the listed columns. Both sides of a key need the same type, so for each side there is
+     * a row: the statement that drops the key, the one that creates it again, the table, the column, its type and
+     * whether it has to be converted.
+     *
+     * @return string
+     */
+    public static function foreignKeysQuery(): string
+    {
+        return "SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', k.conrelid::regclass, k.conname),"
+            . " format('ALTER TABLE %s ADD CONSTRAINT %I %s', k.conrelid::regclass, k.conname,"
+            . ' pg_get_constraintdef(k.oid)),'
+            . ' c.relname, a.attname, format_type(a.atttypid, a.atttypmod),'
+            . " (a.atttypid = to_regtype('varchar'))::integer"
+            . ' FROM pg_constraint k CROSS JOIN LATERAL unnest(k.conkey, k.confkey) AS pair(own, other)'
+            . ' CROSS JOIN LATERAL (VALUES (k.conrelid, pair.own), (k.confrelid, pair.other)) AS side(relation, number)'
+            . ' JOIN pg_attribute a ON a.attrelid = side.relation AND a.attnum = side.number'
+            . ' JOIN pg_class c ON c.oid = side.relation'
+            . " WHERE k.contype = 'f' AND k.connamespace = to_regnamespace('public') AND EXISTS ("
+            . 'SELECT 1 FROM (VALUES (k.conrelid, pair.own), (k.confrelid, pair.other)) AS listed(relation, number)'
+            . ' JOIN pg_attribute b ON b.attrelid = listed.relation AND b.attnum = listed.number'
+            . ' JOIN pg_class t ON t.oid = listed.relation WHERE (t.relname, b.attname) IN (' . self::names() . '))';
     }
 
     /**

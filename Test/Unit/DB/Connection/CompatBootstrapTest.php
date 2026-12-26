@@ -54,6 +54,28 @@ class CompatBootstrapTest extends TestCase
         );
     }
 
+    public function testForeignKeyIsCreatedAgainWithTheSameTypeOnBothSides(): void
+    {
+        $key = ['ALTER TABLE item DROP CONSTRAINT k', 'ALTER TABLE item ADD CONSTRAINT k FOREIGN KEY'];
+        (new CompatBootstrap())->ensure(
+            $this->connection('', [['inventory_source', 'source_code', 'character varying(255)']], [], [
+                [...$key, 'item', 'source', 'character varying(255)', 1],
+                [...$key, 'inventory_source', 'source_code', 'character varying(255)', 1],
+            ]),
+            static fn () => null
+        );
+
+        $this->assertContains(
+            'ALTER TABLE item DROP CONSTRAINT k; '
+            . 'ALTER TABLE "inventory_source" ALTER COLUMN "source_code" TYPE citext; '
+            . 'COMMENT ON COLUMN "inventory_source"."source_code" IS \'varchar(255)\'; '
+            . 'ALTER TABLE "item" ALTER COLUMN "source" TYPE citext; '
+            . 'COMMENT ON COLUMN "item"."source" IS \'varchar(255)\'; '
+            . 'ALTER TABLE item ADD CONSTRAINT k FOREIGN KEY',
+            $this->executed
+        );
+    }
+
     public function testMissingPermissionIsReported(): void
     {
         $connection = $this->createStub(\PDO::class);
@@ -69,17 +91,23 @@ class CompatBootstrapTest extends TestCase
         }
     }
 
-    private function connection(string $version, array $pending, array $views = []): \PDO
+    private function connection(string $version, array $pending, array $views = [], array $keys = []): \PDO
     {
         $statement = $this->createStub(\PDOStatement::class);
         $statement->method('fetchColumn')->willReturn($version);
         $statement->method('fetchAll')->willReturn($pending);
         $viewsStatement = $this->createStub(\PDOStatement::class);
         $viewsStatement->method('fetchAll')->willReturn($views);
+        $keysStatement = $this->createStub(\PDOStatement::class);
+        $keysStatement->method('fetchAll')->willReturn($keys);
         $statement->method('fetch')->willReturn([$version, $pending ? 1 : 0]);
         $connection = $this->createStub(\PDO::class);
         $connection->method('query')->willReturnCallback(
-            static fn (string $sql) => str_contains($sql, 'DROP VIEW') ? $viewsStatement : $statement
+            static fn (string $sql) => match (true) {
+                str_contains($sql, 'DROP VIEW') => $viewsStatement,
+                str_contains($sql, 'DROP CONSTRAINT') => $keysStatement,
+                default => $statement,
+            }
         );
         $connection->method('exec')->willReturnCallback(function (string $sql) {
             $this->executed[] = $sql;

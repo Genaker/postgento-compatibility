@@ -50,8 +50,8 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | `ORDER BY` can use an alias inside an expression | Error | The alias is replaced with its expression: `SelectAdjuster` |
 | `SELECT DISTINCT` can be ordered by something that is not selected | Error | It is added to the result as an extra column: `SelectAdjuster` |
 | Empty values (`NULL`) come first when sorting up | They come last | `NULLS FIRST` or `NULLS LAST` is added for columns that can be null: `SelectAdjuster` |
-| Spaces at the end of a text are ignored in comparisons | They matter | Removed when a product is looked up by SKU: `Compat\Catalog\IgnoreTrailingSpacesInSku` |
-| Text comparison ignores case | Case matters | `LIKE` becomes `ILIKE`. Email, SKU, coupon code, region, URL and similar columns use `citext`: `CaseInsensitiveColumns` |
+| Spaces at the end of a text are ignored in comparisons | They matter | Removed when a product is looked up by SKU and a page by its address: `Compat\Catalog\IgnoreTrailingSpacesInSku`, `Compat\UrlRewrite\IgnoreTrailingSpacesInAddress` |
+| Text comparison ignores case | Case matters | `LIKE` becomes `ILIKE`. Email, SKU, coupon code, customer group, region, URL, warehouse code and similar columns use `citext`: `CaseInsensitiveColumns`. Accents matter: `cafe` is not `café` |
 | `LIKE` works on dates and numbers | Error | The value is compared as text: `MysqlSyntax` |
 | `''`, `' '`, `'12 USD'`, `true`, `false` go into number columns | Error | Converted by column type: `BindCoercer`, `EmptyIdCondition` |
 | A number is a condition (`CASE WHEN qty THEN`) and a condition is a number (`MIN(a > b)`) | Error | `getCheckSql()` adds `!= 0` to a bare column name. The bundle stock query returns 1 or 0 |
@@ -62,7 +62,9 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | An empty id in a condition is 0, also in `!=` and `IN` | Error, or `NULL`, which matches nothing | Written as 0: `SqlExpressions`, `EmptyIdCondition` |
 | An insert of several rows, `INSERT ... SELECT` and `UPDATE` store 0 or empty text instead of `NULL` in a required column, and the largest allowed number instead of one that does not fit. Magento turns the strict mode off | Error | The statement is repeated with such values: `NonStrictInsert` |
 | A text put into a number column gives the number it starts with, or 0 | Error | The insert is repeated with such numbers: `NonStrictInsert` |
-| `'0000-00-00 00:00:00'` is a date | Error | `1970-01-01 00:00:00`: `MysqlSyntax` |
+| `'0000-00-00 00:00:00'` is a date, also as `-0001-11-30`, which PHP makes of it | Error | `1970-01-01 00:00:00`: `MysqlSyntax` |
+| `COUNT(DISTINCT a, b)` counts pairs without empty values | Error | `COUNT(DISTINCT (a, b)) FILTER (WHERE (a, b) IS NOT NULL)`: `MysqlSyntax` |
+| `SELECT @@character_set_connection`, `SHOW FULL COLUMNS` tell whether a text can hold emoji | Error, and the admin did not allow them in comments | The answer is `utf8mb4`, all text is UTF-8: `MysqlSyntax`, `QueryRewriter` |
 | A date chosen by `CASE` can be written to a date column | Error, the result is text | Converted to a date: `BindCoercer` |
 | A number column can be compared with a text column | Error | The query is repeated with both compared as text: `RejectedSyntax` |
 | A column can be a condition: `WHERE (qty)`, `CASE WHEN required AND ...` | Error | The query is repeated with `<> 0`: `RejectedSyntax` |

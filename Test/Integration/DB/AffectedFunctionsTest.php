@@ -129,6 +129,7 @@ class AffectedFunctionsTest extends TestCase
      * LEAST() of the price and of a special price that may be missing.
      *
      * @magentoDbIsolation disabled
+     * @magentoConfigFixture current_store cataloginventory/options/show_out_of_stock 1
      */
     public function testPriceIndexTakesTheLowerPrice(): void
     {

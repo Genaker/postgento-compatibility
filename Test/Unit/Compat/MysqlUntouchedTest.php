@@ -4,11 +4,7 @@ declare(strict_types=1);
 
 namespace Morozov\PgCompat\Test\Unit\Compat;
 
-use Magento\Catalog\Model\ResourceModel\Product\Indexer\Price\IndexTableStructure;
-use Magento\CatalogInventory\Api\StockConfigurationInterface;
-use Magento\CatalogInventory\Model\Indexer\ProductPriceIndexFilter;
 use Magento\CatalogInventory\Model\ResourceModel\Indexer\Stock\StatusExpression\DefaultExpression;
-use Magento\CatalogInventory\Model\ResourceModel\Stock\Item;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\App\ResourceConnection;
@@ -16,13 +12,11 @@ use Magento\Framework\App\ResourceConnection\ConnectionAdapterInterface;
 use Magento\Framework\DB\Adapter\AdapterInterface;
 use Magento\Framework\DB\Adapter\DdlCache;
 use Magento\Framework\DB\Adapter\Pdo\Mysql;
-use Magento\Framework\DB\Query\Generator;
 use Magento\Framework\DB\Select;
 use Magento\Framework\ObjectManagerInterface;
 use Magento\SalesRule\Model\ResourceModel\Rule;
 use Morozov\PgCompat\Compat\AsynchronousOperations\Model\BulkStatus\CalculatedStatusSql;
 use Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeDefaultExpression;
-use Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeProductPriceIndexFilter;
 use Morozov\PgCompat\Compat\CatalogInventory\GroupBySafeStockStatusQueryProcessor;
 use Morozov\PgCompat\Compat\SalesRule\ActiveAttributesGroupByPlugin;
 use Morozov\PgCompat\DB\Adapter\Pdo\Postgres as PostgresAdapter;
@@ -81,17 +75,6 @@ class MysqlUntouchedTest extends TestCase
             (new GroupBySafeDefaultExpression($this->createStub(ScopeConfigInterface::class), $original))
                 ->getExpression($mysql, true)
         );
-
-        $filter = $this->createMock(ProductPriceIndexFilter::class);
-        $filter->expects($this->once())->method('modifyPrice');
-        (new GroupBySafeProductPriceIndexFilter(
-            $this->createStub(StockConfigurationInterface::class),
-            $this->createStub(Item::class),
-            $filter,
-            $resource,
-            'indexer',
-            $this->createStub(Generator::class)
-        ))->modifyPrice($this->createStub(IndexTableStructure::class));
 
         $rule = $this->createStub(Rule::class);
         $rule->method('getConnection')->willReturn($mysql);

@@ -40,6 +40,7 @@ use Morozov\PgCompat\DB\Connection\PlanCache;
 use Morozov\PgCompat\DB\Connection\RejectedSyntax;
 use Morozov\PgCompat\DB\Connection\RepeatedRows;
 use Morozov\PgCompat\DB\Connection\StatementGuard;
+use Morozov\PgCompat\DB\Dialect\CaseInsensitiveColumns;
 use Morozov\PgCompat\DB\Dialect\ColumnDefinitionBuilder;
 use Morozov\PgCompat\DB\Dialect\ListTables;
 use Morozov\PgCompat\DB\Dialect\LongIdList;
@@ -974,6 +975,18 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
             $this->addOnUpdateTimestamp($table->getName(), $column['COLUMN_NAME'], $column);
         }
         $this->tableTuning->apply($this->_connection, $this->bareTableName($table->getName()));
+        foreach ($table->getColumns() as $column) {
+            if (($column['DATA_TYPE'] ?? null) === Table::TYPE_TEXT
+                && CaseInsensitiveColumns::has($this->bareTableName($table->getName()), $column['COLUMN_NAME'])
+            ) {
+                $statements = CaseInsensitiveColumns::convertStatements(
+                    $this->bareTableName($table->getName()),
+                    $column['COLUMN_NAME'],
+                    'varchar(' . ($column['LENGTH'] ?: 255) . ')'
+                );
+                array_map($this->query(...), $statements);
+            }
+        }
         $this->resetDdlCache($table->getName(), $table->getSchema());
         return $result;
     }
@@ -1716,7 +1729,8 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
      */
     private function bareTableName($table): string
     {
-        return is_string($table) ? trim($table, '"') : (string) $table;
+        // MySQL also takes the name in an array, with the schema before it.
+        return trim((string) (is_array($table) ? end($table) : $table), '"');
     }
 
     /**

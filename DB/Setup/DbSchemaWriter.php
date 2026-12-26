@@ -18,6 +18,7 @@ use Magento\Framework\Setup\Declaration\Schema\Dto\Index;
 use Magento\Framework\Setup\Declaration\Schema\Dto\Constraints\Reference;
 use Magento\Framework\Setup\Declaration\Schema\DryRunLogger;
 use Morozov\PgCompat\DB\Ddl\MysqlToPostgres;
+use Morozov\PgCompat\DB\Dialect\CaseInsensitiveColumns;
 use Morozov\PgCompat\DB\Dialect\OnUpdateTimestamp;
 
 class DbSchemaWriter implements DbSchemaWriterInterface
@@ -63,6 +64,18 @@ class DbSchemaWriter implements DbSchemaWriterInterface
             $tableParts[] = $this->translator->translateFragment($fragment, $tableName);
         }
 
+        $caseIgnored = [];
+        foreach (array_filter(array_map($this->caseIgnoredKey(...), $tableParts)) as $column) {
+            $tableParts = preg_replace_callback(
+                '/^("' . preg_quote($column, '/') . '"\s+)(varchar\(\d+\))/i',
+                static function (array $match) use (&$caseIgnored, $column): string {
+                    $caseIgnored[$column] = strtolower($match[2]);
+                    return $match[1] . 'citext';
+                },
+                $tableParts
+            );
+        }
+
         $sql = sprintf("(\n%s\n)", implode(", \n", $tableParts));
         $statement = $this->statementFactory->create(
             $tableName,
@@ -79,7 +92,39 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         foreach ($definition as $fragment) {
             $this->addOnUpdateTimestamp($statement, $tableName, $fragment);
         }
+        foreach ($caseIgnored as $column => $type) {
+            $this->keepDeclaredType($statement, $tableName, $column, $type);
+        }
         return $statement;
+    }
+
+    /**
+     * Get the column of a foreign key to a column that is compared without regard to case: both need the same type
+     *
+     * @param string $fragment
+     * @return string|null
+     */
+    private function caseIgnoredKey(string $fragment): ?string
+    {
+        return preg_match('/FOREIGN KEY \("([^"]+)"\) REFERENCES "([^"]+)" \("([^"]+)"\)/', $fragment, $key)
+            && CaseInsensitiveColumns::has($key[2], $key[3]) ? $key[1] : null;
+    }
+
+    /**
+     * Write the declared type of a column that is compared without regard to case into its comment
+     *
+     * @param Statement $statement
+     * @param string $tableName
+     * @param string $column
+     * @param string $type
+     * @return void
+     */
+    private function keepDeclaredType(Statement $statement, string $tableName, string $column, string $type): void
+    {
+        $statement->addTrigger(function () use ($statement, $tableName, $column, $type) {
+            [, $comment] = CaseInsensitiveColumns::convertStatements($tableName, $column, $type);
+            $this->resourceConnection->getConnection($statement->getResource())->query($comment);
+        });
     }
 
     /**
@@ -120,6 +165,10 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         }
 
         $syntax = $elementType === Column::TYPE ? 'ADD COLUMN %s' : 'ADD %s';
+        $caseIgnored = $elementType === Reference::TYPE ? $this->caseIgnoredKey($translated) : null;
+        if ($caseIgnored !== null) {
+            $syntax = 'ALTER COLUMN "' . $caseIgnored . '" TYPE citext, ADD %s';
+        }
         $statement = $this->statementFactory->create(
             $elementName,
             $tableName,
@@ -130,6 +179,9 @@ class DbSchemaWriter implements DbSchemaWriterInterface
         );
         if ($elementType === Column::TYPE) {
             $this->addOnUpdateTimestamp($statement, $tableName, $elementDefinition);
+        }
+        if ($caseIgnored !== null) {
+            $this->keepDeclaredType($statement, $tableName, $caseIgnored, 'varchar(255)');
         }
         return $statement;
     }

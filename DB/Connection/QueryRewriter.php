@@ -117,6 +117,13 @@ class QueryRewriter
             return 'SELECT tablename FROM pg_tables WHERE schemaname = \'public\' AND tablename LIKE '
                 . $adapter->quote($m[1]);
         }
+        // All text in the database is UTF-8 with four bytes, only columns with text have a collation in MySQL.
+        if (preg_match("/^\s*SHOW FULL COLUMNS FROM\s+(\S+)\s+LIKE\s+'([^']+)'[;\s]*$/i", $sql, $m)) {
+            return 'SELECT column_name AS "Field", data_type AS "Type", CASE WHEN data_type IN (\'text\', \'character varying\','
+                . ' \'character\') OR udt_name = \'citext\' THEN \'utf8mb4_general_ci\' END AS "Collation"'
+                . ' FROM information_schema.columns WHERE table_schema = \'public\' AND table_name = '
+                . $adapter->quote(trim($m[1], '"`')) . ' AND column_name LIKE ' . $adapter->quote($m[2]);
+        }
         // Core compares this with DEFINER below. A Postgres trigger always runs with the rights of the current user.
         if (preg_match('/^\s*SELECT\s+CURRENT_USER\(\)[;\s]*$/i', $sql)) {
             return 'SELECT CURRENT_USER';

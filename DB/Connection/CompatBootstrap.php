@@ -261,16 +261,33 @@ class CompatBootstrap
      */
     private function convertColumns(\PDO $connection, callable $onColumnConverted): void
     {
-        foreach ($this->pendingColumns($connection) as [$table, $column, $type]) {
+        $pending = $this->pendingColumns($connection);
+        if (!$pending) {
+            return;
+        }
+        $keys = $connection->query(CaseInsensitiveColumns::foreignKeysQuery())->fetchAll(\PDO::FETCH_NUM);
+        foreach ($keys as [, , $table, $column, $type, $isPending]) {
+            if ((int) $isPending === 1) {
+                $pending[] = [$table, $column, $type];
+            }
+        }
+        $before = $convert = $after = [];
+        foreach ($pending as [$table, $column, $type]) {
             // Postgres does not change a column that a view reads, so the views are created again.
             $views = $connection->query(CaseInsensitiveColumns::viewsQuery($table, $column))->fetchAll(\PDO::FETCH_NUM);
-            $connection->exec(implode('; ', [
-                ...array_column($views, 0),
-                ...CaseInsensitiveColumns::convertStatements($table, $column, $type),
-                ...array_column($views, 1),
-            ]));
-            $onColumnConverted($table);
+            array_push($before, ...array_column($views, 0));
+            array_push($convert, ...CaseInsensitiveColumns::convertStatements($table, $column, $type));
+            array_push($after, ...array_column($views, 1));
         }
+        // One call is one transaction: a shop never works without its keys and views.
+        $connection->exec(implode('; ', array_unique([
+            ...$before,
+            ...array_column($keys, 0),
+            ...$convert,
+            ...array_column($keys, 1),
+            ...$after,
+        ])));
+        array_map($onColumnConverted, array_values(array_unique(array_column($pending, 0))));
     }
 
     /**
