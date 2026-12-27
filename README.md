@@ -66,6 +66,9 @@ itself). It takes seconds:
 bin/magento postgento:maintenance analyze
 ```
 
+The admin shows the name and the version of the database at the bottom of every page, under the
+version of Magento: `PostgreSQL ver. 18.6`.
+
 ## Maintenance
 
 Postgres collects statistics by itself only after 50 changes in a table. Small tables such as `store` never get that

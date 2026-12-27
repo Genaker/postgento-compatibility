@@ -1,0 +1,11 @@
+<?php
+/** @var \Magento\Backend\Block\Template $block */
+/** @var \Magento\Framework\Escaper $escaper */
+[$name, $version] = $block->getData('view_model')->get() ?: ['', ''];
+?>
+<?php if ($name !== ''): ?>
+<p class="magento-version database-version">
+    <strong><?= $escaper->escapeHtml($name) ?></strong>
+    <?= $escaper->escapeHtml(__('ver. %1', $version)) ?>
+</p>
+<?php endif; ?>
