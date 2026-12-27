@@ -126,7 +126,22 @@ class PostgresSelectTest extends TestCase
     {
         $select = $this->select()->distinct()->from(['o' => 'orders'], ['*'])
             ->order('o.name')->order(new \Zend_Db_Expr('(o.a * 2)DESC'));
-        $this->assertStringContainsString('"o"."*", (o.a * 2) AS "pgcompat_order_1" FROM', $this->sql($select));
+        $this->assertStringContainsString('GROUP BY 1, 2, 3, 4 ORDER BY "o"."name" ASC, MIN((o.a * 2)) DESC', $this->sql($select));
+
+        // A window function cannot be grouped
+        $select = $this->select()->distinct()->from(['o' => 'orders'], ['place' => new \Zend_Db_Expr('RANK() OVER (ORDER BY o.b)')])
+            ->order('o.a');
+        $this->assertStringContainsString('AS "place", "o"."a" AS "pgcompat_order_0" FROM', $this->sql($select));
+    }
+
+    public function testDistinctIsGroupedWhenSortedByAnotherColumn(): void
+    {
+        $select = $this->select()->distinct()->from(['o' => 'orders'], ['name', 'status'])
+            ->order('o.a DESC')->order('o.name')->order(new \Zend_Db_Expr('(o.b * 2)DESC'));
+        $sql = $this->sql($select);
+        $this->assertStringStartsWith('SELECT "o"."name", "o"."status" FROM', $sql);
+        $this->assertStringContainsString('GROUP BY 1, 2 ORDER BY MIN("o"."a") DESC', $sql);
+        $this->assertStringContainsString('MIN((o.b * 2)) DESC', $sql);
     }
 
     public function testKnownExpressionGivenAsTextIsNotQuoted(): void

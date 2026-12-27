@@ -62,7 +62,7 @@ class PostgresSelect extends Select
      *
      * @return string
      */
-    private function assembleAsIs(): string
+    public function assembleAsIs(): string
     {
         return (string) parent::assemble();
     }

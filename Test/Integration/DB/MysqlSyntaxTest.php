@@ -218,6 +218,25 @@ class MysqlSyntaxTest extends TestCase
         $this->assertSame(['b', 'a', 'c'], $this->connection->fetchCol($select));
     }
 
+    /**
+     * The images of the products are read in this way, a page after a page
+     */
+    public function testEqualRowsStayOneRowWhenSortedByAnotherColumn(): void
+    {
+        $this->connection->update(self::TABLE, ['code' => null, 'sku' => null]);
+        $select = $this->connection->select()->distinct()
+            ->from(['t' => self::TABLE], ['code', 'text' => new \Zend_Db_Expr("'x'")])->order('t.id ASC')->limit(10);
+        $this->assertSame([['code' => null, 'text' => 'x']], $this->connection->fetchAll($select));
+        $count = $this->connection->select()->from(['s' => $select], [new \Zend_Db_Expr('COUNT(*)')]);
+        $this->assertEquals(1, $this->connection->fetchOne($count));
+
+        // The same with groups, which get an order of their own when they have none
+        $select = $this->connection->select()->distinct()->from(['t' => self::TABLE], ['code'])->group('t.id');
+        $this->assertSame([['code' => null]], $this->connection->fetchAll($select));
+        $select->order('t.id DESC')->limit(10);
+        $this->assertSame([['code' => null]], $this->connection->fetchAll($select));
+    }
+
     public function testRowsKeepTheirPlaceAfterAnUpdate(): void
     {
         $this->connection->update(self::TABLE, ['qty' => 5], 'id = 1');

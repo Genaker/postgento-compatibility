@@ -6,6 +6,7 @@ namespace Morozov\PgCompat\DB\Dialect;
 
 use Magento\Framework\DB\Select;
 use Morozov\PgCompat\DB\Adapter\Pdo\Postgres;
+use Morozov\PgCompat\DB\PostgresSelect;
 
 /**
  * Gives GROUP BY, HAVING and ORDER BY the meaning they have in MySQL without ONLY_FULL_GROUP_BY, as Magento runs it.
@@ -15,14 +16,15 @@ use Morozov\PgCompat\DB\Adapter\Pdo\Postgres;
  * - HAVING may use the aliases of the selected columns.
  * - HAVING without GROUP BY and without aggregates filters rows, as WHERE does.
  * - ORDER BY may use aliases inside an expression.
- * - SELECT DISTINCT may be ordered by something that is not selected; it is added to the result.
+ * - SELECT DISTINCT may be ordered by something that is not selected: the rows are grouped by the selected columns and
+ *   sorted by the lowest value of each group. If they cannot be grouped, the sorted value is added to the result.
  * - Two selected columns may have the same name; the rows are sorted by the last one, which is also the one that
  *   stays in a fetched row.
  * - Null is the lowest value.
  * - Rows come in the order of the primary key, which also decides between equal rows of a sorted select.
  * - An aggregate without GROUP BY makes one row; the other columns take their value from any row.
  *
- * TODO: the added column breaks a sorted DISTINCT select used as a subquery that has to return one column.
+ * TODO: the added column makes equal rows different, and breaks a subquery that has to return one column.
  */
 class SelectAdjuster
 {
@@ -286,6 +288,7 @@ class SelectAdjuster
             array_push($selected, $text, strtolower($table . '.' . $text), strtolower((string) $alias));
         }
         $columns = $select->getPart(Select::COLUMNS);
+        $added = [];
         foreach ($select->getPart(Select::ORDER) as $key => $term) {
             $value = is_array($term) ? $term[0] : $term;
             $text = $this->normalize((string) $value);
@@ -297,9 +300,132 @@ class SelectAdjuster
                 continue;
             }
             $value = $value instanceof \Zend_Db_Expr ? $value : $select->getConnection()->quoteIdentifier($value);
-            $columns[] = ['', new \Zend_Db_Expr($this->splitDirection($value)[0]), 'pgcompat_order_' . $key];
+            $added[$key] = $this->splitDirection($value);
+        }
+        if (!$added || $this->groupInsteadOfDistinct($select, $added)) {
+            return;
+        }
+        foreach ($added as $key => [$value]) {
+            $columns[] = ['', new \Zend_Db_Expr($value), 'pgcompat_order_' . $key];
         }
         $select->setPart(Select::COLUMNS, $columns);
+    }
+
+    /**
+     * Turn SELECT DISTINCT a ORDER BY b into SELECT a GROUP BY a ORDER BY MIN(b), which has every row only once
+     *
+     * @param Select $select
+     * @param array $added The sorted values that are not selected, with their directions, by the place in ORDER BY
+     * @return bool Whether it was possible
+     */
+    private function groupInsteadOfDistinct(Select $select, array $added): bool
+    {
+        $columns = [];
+        foreach ($select->getPart(Select::COLUMNS) as $entry) {
+            [$table, $column] = $entry;
+            if ($column === Select::SQL_WILDCARD) {
+                $described = $this->tableColumns($select, (string) $table);
+                if (!$described) {
+                    return false;
+                }
+                foreach ($described as $name) {
+                    $columns[] = [$table, $name['COLUMN_NAME'], null];
+                }
+                continue;
+            }
+            if (preg_match('/\bover\s*\(|\*\s*$/i', (string) $column)) {
+                return false;
+            }
+            $columns[] = $entry;
+        }
+        if ($select->getPart(Select::GROUP) || $select->getPart(Select::HAVING)) {
+            return $this->groupGroupedRows($select, $columns);
+        }
+        $order = $select->getPart(Select::ORDER);
+        foreach ($added as $key => [$value, $direction]) {
+            if (str_contains((string) preg_replace('/\((?:[^()]++|(?R))*+\)/', '', $value), ',')) {
+                return false;
+            }
+            $order[$key] = [
+                new \Zend_Db_Expr('MIN(' . $value . ')'),
+                is_array($order[$key]) ? $order[$key][1] : ($direction ?: Select::SQL_ASC),
+            ];
+        }
+        $select->setPart(Select::COLUMNS, $columns);
+        $select->setPart(Select::DISTINCT, false);
+        $select->setPart(Select::GROUP, $this->places($columns));
+        $select->setPart(Select::ORDER, $order);
+        return true;
+    }
+
+    /**
+     * Do the same with a select that has groups already: it becomes the table of a new one
+     *
+     * @param Select $select
+     * @param array $columns
+     * @return bool Whether it was possible
+     */
+    private function groupGroupedRows(Select $select, array $columns): bool
+    {
+        if (!$select instanceof PostgresSelect) {
+            return false;
+        }
+        $inner = $outer = $order = [];
+        foreach ($columns as $number => [$table, $column, $alias]) {
+            if ($alias === null && $column instanceof \Zend_Db_Expr) {
+                return false;
+            }
+            $inner[] = [$table, $column, 'pgcompat_column_' . $number];
+            $outer[] = ['pgcompat_rows', 'pgcompat_column_' . $number, $alias ?? $column];
+        }
+        $names = [];
+        foreach ($columns as [$table, $column, $alias]) {
+            $names[strtolower((string) ($alias ?? $column))] = [$table, $column];
+        }
+        foreach ($select->getPart(Select::ORDER) as $key => $term) {
+            [$value, $direction] = is_array($term) ? $term : $this->splitDirection($term);
+            if (isset($names[$this->normalize((string) $value)])) {
+                // The name of a column of the result
+                [$table, $column] = $names[$this->normalize((string) $value)];
+                $value = $column instanceof \Zend_Db_Expr
+                    ? $column
+                    : $select->getConnection()->quoteIdentifier(empty($table) ? $column : [$table, $column]);
+            } elseif (is_array($term) && !$value instanceof \Zend_Db_Expr) {
+                $value = $select->getConnection()->quoteIdentifier($value);
+            }
+            $inner[] = ['', new \Zend_Db_Expr((string) $value), 'pgcompat_order_' . $key];
+            $order[] = [new \Zend_Db_Expr('MIN(pgcompat_order_' . $key . ')'), $direction ?: Select::SQL_ASC];
+        }
+        $rows = clone $select;
+        foreach ([Select::ORDER, Select::LIMIT_COUNT, Select::LIMIT_OFFSET, Select::DISTINCT] as $part) {
+            $rows->reset($part);
+        }
+        $rows->setPart(Select::COLUMNS, $inner);
+        $sql = $rows->assembleAsIs();
+        foreach ([Select::WHERE, Select::HAVING, Select::DISTINCT] as $part) {
+            $select->reset($part);
+        }
+        $select->setPart(Select::FROM, ['pgcompat_rows' => [
+            'joinType' => Select::FROM,
+            'schema' => null,
+            'tableName' => new \Zend_Db_Expr('(' . $sql . ')'),
+            'joinCondition' => null,
+        ]]);
+        $select->setPart(Select::COLUMNS, $outer);
+        $select->setPart(Select::GROUP, $this->places($outer));
+        $select->setPart(Select::ORDER, $order);
+        return true;
+    }
+
+    /**
+     * Get what to write into GROUP BY: the places of the columns, as an expression can be a constant
+     *
+     * @param array $columns
+     * @return \Zend_Db_Expr[]
+     */
+    private function places(array $columns): array
+    {
+        return array_map(static fn (int $place) => new \Zend_Db_Expr((string) $place), range(1, count($columns)));
     }
 
     /**
