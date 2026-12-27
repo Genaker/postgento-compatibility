@@ -48,7 +48,7 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | Groups usually come in order | Any order | A grouped select without `ORDER BY` is sorted by its groups: `SelectAdjuster` |
 | `HAVING` without `GROUP BY` filters rows | Error | Moved to `WHERE`: `SelectAdjuster` |
 | `ORDER BY` can use an alias inside an expression | Error | The alias is replaced with its expression: `SelectAdjuster` |
-| `SELECT DISTINCT` can be ordered by something that is not selected | Error | It is added to the result as an extra column: `SelectAdjuster` |
+| `SELECT DISTINCT` can be ordered by something that is not selected | Error | The rows are grouped by the selected columns and sorted by the lowest value of the group, so equal rows stay one row: `SelectAdjuster` |
 | Empty values (`NULL`) come first when sorting up | They come last | `NULLS FIRST` or `NULLS LAST` is added for columns that can be null: `SelectAdjuster` |
 | Spaces at the end of a text are ignored in comparisons | They matter | Removed when a product is looked up by SKU and a page by its address: `Compat\Catalog\IgnoreTrailingSpacesInSku`, `Compat\UrlRewrite\IgnoreTrailingSpacesInAddress` |
 | Text comparison ignores case | Case matters | `LIKE` becomes `ILIKE`. Email, SKU, coupon code, customer group, region, URL, warehouse code and similar columns use `citext`: `CaseInsensitiveColumns`. Accents matter: `cafe` is not `café` |
