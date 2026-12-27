@@ -1,6 +1,7 @@
 # PostGento compatibility (`Morozov_PgCompat`)
 
 The PostgreSQL adapter of [PostGento](https://github.com/Genaker/postgento), Magento on PostgreSQL.
+An [Oracle adapter](https://github.com/Genaker/postgento-oracle) is also available, as an early version.
 
 This is a fork of Kirill Morozov’s [Magento PostgreSQL compatibility module](https://github.com/kirmorozov/mage-postgres-compatibility) (`Morozov_PgCompat`). The idea and the first work are his, and the module keeps his name. PostgreSQL is the only database of PostGento. MySQL and MariaDB are not supported; the module reads them only to [move an old shop](#move-a-mysql-store-to-postgres).
 
