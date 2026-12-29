@@ -104,6 +104,7 @@ class MysqlSyntaxTest extends TestCase
                 "id IN (SELECT is.id FROM pgcompat_syntax_other AS `is` WHERE is.code = 'x')",
                 [1],
             ],
+            'case matters in a cast to binary' => ["CAST(code AS BINARY) = 'a' OR CAST(code AS BINARY) = 'B'", [1]],
             'number as text' => ["CAST(id AS CHAR) = '2'", [2]],
             'value in JSON' => ["JSON_UNQUOTE(JSON_EXTRACT('{\"a\":{\"b\":\"c\"}}', '$.a.b')) = code", [3]],
             'IF' => ['IF(qty = 1, id, 0) > 1', [2]],

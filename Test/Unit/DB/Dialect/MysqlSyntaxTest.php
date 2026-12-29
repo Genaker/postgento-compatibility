@@ -103,6 +103,7 @@ class MysqlSyntaxTest extends TestCase
                 'SELECT "is".code FROM "source" AS "is" WHERE "is".enabled = 1 AND this.is.a IS NULL OR 1 IN ("order".id)',
             ],
             'cast to char' => ["SELECT CAST(f(a, '$.x') AS CHAR), 'as char)'", "SELECT CAST(f(a, '$.x') AS text), 'as char)'"],
+            'cast to binary' => ['GROUP BY CAST(images.value AS BINARY)', 'GROUP BY CAST(images.value AS text)'],
             'binary comparison' => ['WHERE (BINARY s.code <> BINARY `i`.`code`)', 'WHERE (s.code::text <> "i"."code"::text)'],
             'insert ignore' => ['INSERT IGNORE INTO t (a) VALUES (?)', 'INSERT INTO t (a) VALUES (?) ON CONFLICT DO NOTHING'],
             'match with a mode' => [

@@ -43,7 +43,7 @@ class MysqlSyntax
     /** Words of the language that MySQL takes as the name of a table when a dot follows */
     private const RESERVED_ALIAS = '\b(?:all|any|as|check|column|default|desc|do|end|for|group|in|is|offset|on|only|or|order|table|to|user|window)\.(?=[a-z_"`\x01])';
 
-    private const NEEDS_WORK = '/' . self::RESERVED_ALIAS . '|`|\'(?:0000-00-00|-0001-11-30)|@@(?:character_set|collation)_connection\b|\bCOUNT\s*\(\s*DISTINCT\b[^()]*[,(]|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|\bGROUP_CONCAT\b|\b(?:AND|OR|WHEN)\s+(?:NOT\s+)?(?:SUM|COUNT)\s*\(|\bBINARY\s+[\w"`]|\bAS\s+CHAR\s*\)|\bSQL\s+SECURITY\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
+    private const NEEDS_WORK = '/' . self::RESERVED_ALIAS . '|`|\'(?:0000-00-00|-0001-11-30)|@@(?:character_set|collation)_connection\b|\bCOUNT\s*\(\s*DISTINCT\b[^()]*[,(]|"\s*"|"\d{4}-|\bFIND_IN_SET\b|\bLIKE\b|\bREGEXP\b|\bINTERVAL\s+\d|\bAGAINST\b|\bGROUP_CONCAT\b|\b(?:AND|OR|WHEN)\s+(?:NOT\s+)?(?:SUM|COUNT)\s*\(|\bBINARY\s+[\w"`]|\bAS\s+(?:CHAR|BINARY)\s*\)|\bSQL\s+SECURITY\b|^\s*DELETE\b.*\bLIMIT\b|^\s*INSERT\s+IGNORE\b|^\s*UPDATE\b.*\bJOIN\b/is';
 
     /** UPDATE table alias JOIN other ON condition SET alias.column = ... WHERE ... */
     private const UPDATE_JOIN = '/^\s*UPDATE\s+(?<table>\S+)(?:\s+(?:AS\s+)?(?<alias>(?!INNER\b|LEFT\b|RIGHT\b|CROSS\b|JOIN\b)\S+))?\s+(?:INNER\s+)?JOIN\s+'
@@ -109,8 +109,8 @@ class MysqlSyntax
                 '/\bLIKE\s+BINARY\b/i',
                 '/\bBINARY\s+([\w.\x01]+)/i',
                 '/\bINTERVAL\s+(\d+)\s+(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\b/i',
-                // CHAR without a length is one character in Postgres
-                '/\bAS\s+CHAR\s*\)/i',
+                // CHAR without a length is one character in Postgres. BINARY tells the letter case apart, as text does here.
+                '/\bAS\s+(?:CHAR|BINARY)\s*\)/i',
                 '/^\s*CREATE\s+(OR\s+REPLACE\s+)?(?:[^\s()]+\s+)*?SQL\s+SECURITY\s+INVOKER\s+VIEW\s+(\S+)/i',
                 '/^(\s*)INSERT\s+IGNORE\s+(INTO\b.*?)[;\s]*$/is',
                 '/^\s*DELETE\s+FROM\s+(\S+)\s+((?:(?:WHERE|ORDER\s+BY)\b.*?)?)\s*\bLIMIT\s+(\d+)[;\s]*$/is',
