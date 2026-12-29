@@ -1920,9 +1920,13 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
         $conflict = $this->upsertBuilder->conflictTarget($this, $table, $cols);
         $identity = array_filter($describe, static fn (array $column) => !empty($column['IDENTITY']));
         $hasNewIds = (bool) array_diff_key($identity, array_filter(reset($rows), static fn ($value) => $value !== null));
+        // A row with its own id can be found by the id instead, see OtherUniqueKey, and then gets a new key. One row can
+        // free the key for the next one, so such rows keep their order.
+        $keyCanChange = $identity && !$hasNewIds && !array_intersect(array_keys($identity), $conflict)
+            && array_intersect($conflict, array_filter($fields, 'is_string'));
         $insertSql = $this->insertRowsSql(
             $table,
-            $this->upsertBuilder->inKeyOrder($rows, $conflict, $hasNewIds),
+            $keyCanChange ? $rows : $this->upsertBuilder->inKeyOrder($rows, $conflict, $hasNewIds),
             $bind
         );
         if ($conflict) {
@@ -1949,7 +1953,9 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
                     continue;
                 }
                 $field = is_string($k) ? $k : $v;
-                if (!is_string($field) || (is_int($k) && in_array(strtolower($field), $conflictSet, true))) {
+                if (!is_string($field)
+                    || (is_int($k) && !$keyCanChange && in_array(strtolower($field), $conflictSet, true))
+                ) {
                     continue;
                 }
                 $updates[] = $field;

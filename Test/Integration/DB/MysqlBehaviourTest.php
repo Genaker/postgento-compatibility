@@ -379,6 +379,18 @@ class MysqlBehaviourTest extends TestCase
         $this->assertSame([10, 9], array_map('intval', $this->column('qty', 'code')));
     }
 
+    public function testRowFoundByItsIdGetsANewUniqueValue(): void
+    {
+        $this->connection->insertMultiple(self::TABLE, [['id' => 1, 'code' => 'a'], ['id' => 2, 'code' => 'b']]);
+        $this->connection->insertOnDuplicate(
+            self::TABLE,
+            [['id' => 2, 'code' => 'c', 'qty' => 2], ['id' => 1, 'code' => 'b', 'qty' => 1]],
+            ['code', 'qty']
+        );
+        $select = $this->connection->select()->from(self::TABLE, ['id', 'code'])->order('id');
+        $this->assertEquals([1 => 'b', 2 => 'c'], $this->connection->fetchPairs($select));
+    }
+
     public function testNewRowsGetIdsInTheGivenOrder(): void
     {
         $rows = [['code' => 'long', 'qty' => 1], ['code' => 'b', 'qty' => 2], ['code' => 'a', 'qty' => 3]];

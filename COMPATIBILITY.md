@@ -170,6 +170,8 @@ OpenSearch is needed. What differs from OpenSearch:
 - Databases installed by an earlier version of the module keep fractions of a second and the old default time.
 - `lastInsertId()` after `insertOnDuplicate()` with several rows returns the last id, not the first.
 - One insert whose rows repeat different unique keys of a table still fails.
+- `0` as an id in an insert is stored as 0, as in MySQL with `NO_AUTO_VALUE_ON_ZERO`. Without that mode MySQL takes the
+  next id.
 - `UNSIGNED` is not enforced: MySQL stores 0 instead of a negative number, Postgres stores the negative number.
 - A number column compared with a text column is compared as text: `1` is not equal to `'1,12'`, on MySQL it is.
 - Integer division and division by zero in extensions follow Postgres rules.
