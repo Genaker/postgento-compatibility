@@ -1914,19 +1914,33 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
         $rows = is_array(reset($data)) ? $data : [$data];
         $cols = array_keys(reset($rows));
         $bind = [];
+        $given = [];
+        foreach ($fields as $k => $v) {
+            if (is_string($k) || is_string($v)) {
+                $given[] = is_string($k) ? $k : $v;
+            }
+        }
         if (empty($fields)) {
             $fields = $cols;
         }
-        $conflict = $this->upsertBuilder->conflictTarget($this, $table, $cols);
+        $conflict = $this->upsertBuilder->conflictTarget($this, $table, $cols, $given);
         $identity = array_filter($describe, static fn (array $column) => !empty($column['IDENTITY']));
         $hasNewIds = (bool) array_diff_key($identity, array_filter(reset($rows), static fn ($value) => $value !== null));
-        // A row with its own id can be found by the id instead, see OtherUniqueKey, and then gets a new key. One row can
-        // free the key for the next one, so such rows keep their order.
+        // A row with its own id can be found by the id instead, see OtherUniqueKey, and then gets a new key.
         $keyCanChange = $identity && !$hasNewIds && !array_intersect(array_keys($identity), $conflict)
             && array_intersect($conflict, array_filter($fields, 'is_string'));
+        // One row can free a unique value for the next one, so rows that change such values keep their order.
+        $written = [];
+        foreach ($fields as $k => $v) {
+            $field = is_string($k) ? $k : $v;
+            if (is_string($field) && (is_string($k) || $keyCanChange || !in_array($field, $conflict, true))) {
+                $written[] = $field;
+            }
+        }
+        $keepOrder = $keyCanChange || $this->upsertBuilder->writesUniqueValue($this, $table, $written);
         $insertSql = $this->insertRowsSql(
             $table,
-            $keyCanChange ? $rows : $this->upsertBuilder->inKeyOrder($rows, $conflict, $hasNewIds),
+            $keepOrder ? $rows : $this->upsertBuilder->inKeyOrder($rows, $conflict, $hasNewIds),
             $bind
         );
         if ($conflict) {

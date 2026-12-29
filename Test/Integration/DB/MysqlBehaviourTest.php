@@ -391,6 +391,19 @@ class MysqlBehaviourTest extends TestCase
         $this->assertEquals([1 => 'b', 2 => 'c'], $this->connection->fetchPairs($select));
     }
 
+    public function testRowTakesTheUniqueValueThatTheRowBeforeItHasFreed(): void
+    {
+        $this->connection->addIndex(self::TABLE, 'PGCOMPAT_BEHAVIOUR_SMALL', ['small'], AdapterInterface::INDEX_TYPE_UNIQUE);
+        $this->connection->insertMultiple(self::TABLE, [['code' => '1', 'small' => 1], ['code' => '2', 'small' => 2]]);
+        $this->connection->insertOnDuplicate(
+            self::TABLE,
+            [['code' => '2', 'small' => 3], ['code' => '1', 'small' => 2]],
+            ['small']
+        );
+        $select = $this->connection->select()->from(self::TABLE, ['code', 'small'])->order('code');
+        $this->assertEquals(['1' => 2, '2' => 3], $this->connection->fetchPairs($select));
+    }
+
     public function testNewRowsGetIdsInTheGivenOrder(): void
     {
         $rows = [['code' => 'long', 'qty' => 1], ['code' => 'b', 'qty' => 2], ['code' => 'a', 'qty' => 3]];

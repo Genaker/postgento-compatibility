@@ -133,6 +133,34 @@ class UpsertBuilderTest extends TestCase
         );
     }
 
+    public function testRowIsNotLookedUpByTheValueItGets(): void
+    {
+        $adapter = $this->createMock(AdapterInterface::class);
+        $adapter->method('getIndexList')->willReturn([
+            'SMALL' => ['INDEX_TYPE' => 'unique', 'COLUMNS_LIST' => ['small']],
+            'CODE' => ['INDEX_TYPE' => 'unique', 'COLUMNS_LIST' => ['code']],
+            'PRIMARY' => ['INDEX_TYPE' => 'primary', 'COLUMNS_LIST' => ['id']],
+        ]);
+        $this->assertSame(['small'], $this->builder->conflictTarget($adapter, 't', ['code', 'small']));
+        $this->assertSame(['code'], $this->builder->conflictTarget($adapter, 't', ['code', 'small'], ['Small']));
+        $this->assertSame(['id'], $this->builder->conflictTarget($adapter, 't', ['id', 'code', 'small'], ['code', 'small']));
+        $this->assertSame(['small'], $this->builder->conflictTarget($adapter, 't', ['small', 'qty'], ['small']));
+    }
+
+    public function testColumnsOfUniqueKeysAreRecognised(): void
+    {
+        $adapter = $this->createMock(AdapterInterface::class);
+        $adapter->method('getIndexList')->willReturn([
+            'PRIMARY' => ['INDEX_TYPE' => 'primary', 'COLUMNS_LIST' => ['item_id']],
+            'UNQ' => ['INDEX_TYPE' => 'unique', 'COLUMNS_LIST' => ['product_id', 'Stock_Id']],
+            'IDX' => ['INDEX_TYPE' => 'index', 'COLUMNS_LIST' => ['website_id']],
+        ]);
+        $this->assertFalse($this->builder->writesUniqueValue($adapter, 't', ['qty', 'website_id']));
+        $this->assertFalse($this->builder->writesUniqueValue($adapter, 't', []));
+        $this->assertTrue($this->builder->writesUniqueValue($adapter, 't', ['qty', 'stock_id']));
+        $this->assertTrue($this->builder->writesUniqueValue($adapter, 't', ['ITEM_ID']));
+    }
+
     public function testRowsGoInTheSameOrderForEveryProcess(): void
     {
         $rows = [['id' => 10, 'qty' => 1], ['id' => '9', 'qty' => 2], ['qty' => 3, 'id' => 100]];

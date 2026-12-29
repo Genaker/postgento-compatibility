@@ -25,14 +25,18 @@ class UpsertBuilder
      * @param AdapterInterface $adapter
      * @param string $table
      * @param array $cols
+     * @param string[] $written Columns that the caller wants to update. A row cannot be found by a value that is new,
+     *                          so a key without these columns comes first.
      * @return string[] Column names forming the narrowest unique/primary index whose
      *                   columns are all present in $cols, or [] if none matches.
      */
-    public function conflictTarget(AdapterInterface $adapter, string $table, array $cols): array
+    public function conflictTarget(AdapterInterface $adapter, string $table, array $cols, array $written = []): array
     {
+        $written = array_map('strtolower', $written);
         $indexes = $adapter->getIndexList(trim($table, '"'));
         $colSet = array_map('strtolower', $cols);
         $primary = [];
+        $changed = [];
         foreach ($indexes as $index) {
             $type = $index['INDEX_TYPE'] ?? '';
             if ($type !== 'unique' && $type !== 'primary') {
@@ -42,16 +46,47 @@ class UpsertBuilder
             if (!$indexColumns || array_diff(array_map('strtolower', $indexColumns), $colSet)) {
                 continue;
             }
+            if ($type === 'unique' && array_intersect(array_map('strtolower', $indexColumns), $written)) {
+                $changed = $changed ?: $indexColumns;
+                continue;
+            }
             if ($type === 'unique') {
                 return $indexColumns;
             }
             $primary = $indexColumns;
         }
-        return $primary;
+        if ($primary && $changed && array_intersect(array_map('strtolower', $primary), $written)) {
+            return $changed;
+        }
+        return $primary ?: $changed;
+    }
+
+    /**
+     * Whether one of the columns belongs to a unique or primary key
+     *
+     * @param AdapterInterface $adapter
+     * @param string $table
+     * @param string[] $columns
+     * @return bool
+     */
+    public function writesUniqueValue(AdapterInterface $adapter, string $table, array $columns): bool
+    {
+        $columns = array_map('strtolower', $columns);
+        foreach ($adapter->getIndexList(trim($table, '"')) as $index) {
+            $type = $index['INDEX_TYPE'] ?? '';
+            if (($type === 'unique' || $type === 'primary')
+                && array_intersect(array_map('strtolower', $index['COLUMNS_LIST'] ?? []), $columns)
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
      * Puts the rows in one order for every process, by their key.
+     *
+     * Only for rows that do not change a unique value, see writesUniqueValue(): there the order cannot change the result.
      *
      * A statement locks its rows one after another. Two processes that lock the same rows in a different order wait for
      * each other; Postgres notices that after a second (deadlock_timeout) and cancels one of them. In the same order
