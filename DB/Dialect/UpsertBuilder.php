@@ -117,8 +117,8 @@ class UpsertBuilder
                 if (!is_scalar($value) || ($hasNewIds && $value !== '' && !is_numeric($value))) {
                     return $rows;
                 }
-                // SKUs and emails that differ only in case are the same row.
-                $value = strtolower((string) $value);
+                // SKUs and emails that differ only in case are the same row, and so are 1 and '01'.
+                $value = is_numeric($value) ? (string) ($value + 0) : strtolower((string) $value);
                 // By length first: 9 comes before 10.
                 $values[] = sprintf('%05d%s', strlen($value), $value);
             }

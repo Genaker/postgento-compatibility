@@ -147,6 +147,12 @@ class UpsertBuilderTest extends TestCase
         $this->assertSame(['small'], $this->builder->conflictTarget($adapter, 't', ['small', 'qty'], ['small']));
     }
 
+    public function testSameKeyWrittenInAnotherWayKeepsItsPlace(): void
+    {
+        $rows = [['id' => '01', 'price' => 5], ['id' => 1, 'price' => 10], ['id' => '1.0', 'price' => 7], ['id' => 0, 'price' => 1]];
+        $this->assertSame([1, 5, 10, 7], array_column($this->builder->inKeyOrder($rows, ['id']), 'price'));
+    }
+
     public function testColumnsOfUniqueKeysAreRecognised(): void
     {
         $adapter = $this->createMock(AdapterInterface::class);
