@@ -19,6 +19,12 @@ class ConnectionFactory
         . " SELECT name FROM pg_prepared_statements";
 
     /**
+     * PgBouncer has cleaned the connection already when the client before left it, with its server_reset_query, and that
+     * has reset the settings too. So only they are set again, and the plans that are left are named.
+     */
+    private const POOLED = self::SETTINGS . "; SELECT name FROM pg_prepared_statements";
+
+    /**
      * A kept plan is used as it is. Otherwise Postgres plans many statements of a page again every time, because the
      * plan made for their values looks a little cheaper to it: 5 ms of planning for 0.5 ms of work.
      */
@@ -115,8 +121,10 @@ class ConnectionFactory
                 ] + ($persistent ? [\PDO::ATTR_PERSISTENT => 'postgento-' . self::$persistentCount++] : [])
             );
             $statements = null;
-            if ($persistent || $this->isPooled($normalizedConfig)) {
+            if ($persistent) {
                 $statements = $connection->query(self::REUSE)->fetchAll(\PDO::FETCH_COLUMN);
+            } elseif ($this->isPooled($normalizedConfig)) {
+                $statements = $connection->query(self::POOLED)->fetchAll(\PDO::FETCH_COLUMN);
             } else {
                 $connection->exec(self::SETTINGS);
             }
@@ -131,7 +139,7 @@ class ConnectionFactory
     /**
      * Whether PgBouncer gives connections that still have the plans of earlier requests ('pooled' => 1 in env.php).
      *
-     * Its server_reset_query then has everything of DISCARD ALL but DEALLOCATE ALL. Commands get such a connection
+     * Its server_reset_query then has everything of DISCARD ALL but DEALLOCATE ALL, so the module cleans nothing again. Commands get such a connection
      * too, so this does not depend on how PHP runs: a plan has to be known before one with its name is prepared.
      *
      * @param array $normalizedConfig
