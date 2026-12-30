@@ -137,7 +137,7 @@ per request, so this is a few milliseconds per page. There are two ways to reuse
 | Set up | `'persistent' => '1'` in `db/connection/default` of `app/etc/env.php` | A separate program; its port goes into `host` |
 | Connection and first query | 0.24 ms (new connection: 5.8 ms, with a SCRAM password 12.8 ms) | 0.6 ms |
 | Open connections | At least one for each PHP-FPM process, also when it is idle | As many as `default_pool_size` |
-| Query plans | Kept for the next requests | Kept until the end of the request |
+| Query plans | Kept for the next requests | Kept until the end of the request; for the next ones with `'pooled' => 1`, see below |
 | Too many visitors | Limited by `pm.max_children` of PHP-FPM | They wait in the queue |
 
 Persistent connections are used for web requests only, not for commands. Before the module reuses
@@ -154,10 +154,26 @@ Pages of Luma with the sample data, everything on one computer, without the full
 | Search | 209 ms | 177 ms | 145 ms | 151 ms |
 
 PgBouncer saves the time of the connection, and `DISCARD ALL` drops the query plans, so each page plans its queries again.
+It can clean everything but the plans. In `pgbouncer.ini`, in one line:
+
+```ini
+server_reset_query = CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES
+```
+
+and `'pooled' => 1` next to `host` in `app/etc/env.php`, so that the module asks which plans a connection already has:
+
+| | `DISCARD ALL` | Keeps the plans | Persistent |
+|---|---|---|---|
+| Configurable product | 165 ms | 136 ms | 127 ms |
+| Category | 234 ms | 205 ms | 199 ms |
+| Search | 171 ms | 143 ms | 142 ms |
+
+Without `pooled` the pages work, only slower. Use this pool for Magento alone: another program would find its plans.
+
 Take persistent connections when the web servers have fewer PHP-FPM processes together than Postgres allows connections, and
 PgBouncer when they have more. Do not use both: a persistent connection would hold its place in PgBouncer all the time.
 
-PgBouncer has to use `pool_mode = session` with `server_reset_query = DISCARD ALL`: Magento needs temporary tables,
+PgBouncer has to use `pool_mode = session` with `server_reset_query = DISCARD ALL` or the one above: Magento needs temporary tables,
 `GET_LOCK` and the last inserted id, which belong to one connection.
 
 ### Kept query plans

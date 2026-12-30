@@ -62,6 +62,17 @@ class PersistentConnectionTest extends TestCase
         );
     }
 
+    public function testPooledConnectionStartsWithTheSettingsAndItsPlans(): void
+    {
+        $cache = new PlanCache();
+        $connection = (new ConnectionFactory('cli'))->connect(['persistent' => '0', 'pooled' => '1'] + $this->config, $cache);
+        $this->assertSame('UTC', $this->value($connection, "SELECT current_setting('TimeZone')"));
+        $this->assertSame('force_generic_plan', $this->value($connection, "SELECT current_setting('plan_cache_mode')"));
+        $execute = $cache->find("SELECT table_name FROM information_schema.tables WHERE table_name = 'eav_attribute'", [], $connection);
+        $this->assertSame('eav_attribute', $this->value($connection, $execute));
+        $this->assertSame('1', $this->value($connection, 'SELECT count(*) FROM pg_prepared_statements'));
+    }
+
     public function testNextRequestKeepsThePlans(): void
     {
         $sql = "SELECT table_name FROM information_schema.tables WHERE table_name = 'eav_attribute'";

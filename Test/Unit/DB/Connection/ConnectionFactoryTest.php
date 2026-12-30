@@ -62,4 +62,14 @@ class ConnectionFactoryTest extends TestCase
         $this->assertFalse($web->isPersistent([]));
         $this->assertFalse((new ConnectionFactory('cli'))->isPersistent(['persistent' => '1']));
     }
+
+    public function testACommandGetsPooledConnectionsToo(): void
+    {
+        foreach (['fpm-fcgi', 'cli'] as $sapi) {
+            $factory = new ConnectionFactory($sapi);
+            $this->assertTrue($factory->isPooled(['pooled' => '1']));
+            $this->assertFalse($factory->isPooled(['pooled' => '0']));
+            $this->assertFalse($factory->isPooled(['persistent' => '1']));
+        }
+    }
 }
