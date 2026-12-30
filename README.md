@@ -60,6 +60,17 @@ bin/magento setup:install \
 
 Then `bin/magento indexer:reindex` and `bin/magento cache:flush`.
 
+**Then switch on persistent connections**, or every page is about 1.4 times slower than on MySQL. In `app/etc/env.php`:
+
+```php
+'db' => ['connection' => ['default' => [
+    'host' => '127.0.0.1:5432',
+    'persistent' => 1,
+    // ...
+```
+
+Reload PHP-FPM afterwards. With it the pages take as long as on MySQL, see [Connections](#connections).
+
 On Postgres also collect statistics once, after the installation and after a large import (`postgento:migrate` does it
 itself). It takes seconds:
 
@@ -132,6 +143,19 @@ per request, so this is a few milliseconds per page. There are two ways to reuse
 Persistent connections are used for web requests only, not for commands. Before the module reuses
 one, it removes temporary tables, locks and settings of the previous request. Keep the number of PHP-FPM processes
 below `max_connections` of Postgres.
+
+Pages of Luma with the sample data, everything on one computer, without the full page cache, median of one visitor:
+
+| | New connection each time | PgBouncer | Persistent | MySQL 8.4 |
+|---|---|---|---|---|
+| Login | 76 ms | 57 ms | 52 ms | 50 ms |
+| Configurable product | 205 ms | 169 ms | 130 ms | 130 ms |
+| Category | 272 ms | 227 ms | 196 ms | 193 ms |
+| Search | 209 ms | 177 ms | 145 ms | 151 ms |
+
+PgBouncer saves the time of the connection, and `DISCARD ALL` drops the query plans, so each page plans its queries again.
+Take persistent connections when the web servers have fewer PHP-FPM processes together than Postgres allows connections, and
+PgBouncer when they have more. Do not use both: a persistent connection would hold its place in PgBouncer all the time.
 
 PgBouncer has to use `pool_mode = session` with `server_reset_query = DISCARD ALL`: Magento needs temporary tables,
 `GET_LOCK` and the last inserted id, which belong to one connection.
