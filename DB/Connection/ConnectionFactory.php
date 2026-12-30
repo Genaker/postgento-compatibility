@@ -115,7 +115,7 @@ class ConnectionFactory
                 ] + ($persistent ? [\PDO::ATTR_PERSISTENT => 'postgento-' . self::$persistentCount++] : [])
             );
             $statements = null;
-            if ($persistent) {
+            if ($persistent || $this->isPooled($normalizedConfig)) {
                 $statements = $connection->query(self::REUSE)->fetchAll(\PDO::FETCH_COLUMN);
             } else {
                 $connection->exec(self::SETTINGS);
@@ -126,6 +126,20 @@ class ConnectionFactory
         }
 
         return $connection;
+    }
+
+    /**
+     * Whether PgBouncer gives connections that still have the plans of earlier requests ('pooled' => 1 in env.php).
+     *
+     * Its server_reset_query then has everything of DISCARD ALL but DEALLOCATE ALL. Commands get such a connection
+     * too, so this does not depend on how PHP runs: a plan has to be known before one with its name is prepared.
+     *
+     * @param array $normalizedConfig
+     * @return bool
+     */
+    public function isPooled(array $normalizedConfig): bool
+    {
+        return !empty($normalizedConfig['pooled']);
     }
 
     /**
