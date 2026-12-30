@@ -160,7 +160,8 @@ It can clean everything but the plans. In `pgbouncer.ini`, in one line:
 server_reset_query = CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES
 ```
 
-and `'pooled' => 1` next to `host` in `app/etc/env.php`, so that the module asks which plans a connection already has:
+and `'pooled' => 1` next to `host` in `app/etc/env.php`, so that the module asks which plans a connection already has.
+It cleans nothing itself then: PgBouncer has done that when the request before ended, so nothing is done twice:
 
 | | `DISCARD ALL` | Keeps the plans | Persistent |
 |---|---|---|---|

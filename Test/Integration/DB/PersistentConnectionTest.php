@@ -73,6 +73,22 @@ class PersistentConnectionTest extends TestCase
         $this->assertSame('1', $this->value($connection, 'SELECT count(*) FROM pg_prepared_statements'));
     }
 
+    /**
+     * PgBouncer cleans a connection when a client leaves it, so the module does not clean it once more.
+     */
+    public function testPooledConnectionIsNotCleanedAgain(): void
+    {
+        $connection = (new ConnectionFactory('cli'))->connect(['pooled' => '1'] + $this->config);
+        $connection->exec('CREATE TEMPORARY TABLE pgcompat_of_bouncer (id integer)');
+        $connection->exec('PREPARE pgcompat_plan AS SELECT 1');
+        $connection->exec("SET TIME ZONE 'Europe/Kyiv'");
+        // what the module sends to a connection of the pool
+        $pooled = (new \ReflectionClass(ConnectionFactory::class))->getConstant('POOLED');
+        $this->assertSame(['pgcompat_plan'], $connection->query($pooled)->fetchAll(\PDO::FETCH_COLUMN));
+        $this->assertSame('UTC', $this->value($connection, "SELECT current_setting('TimeZone')"));
+        $this->assertNotNull($this->value($connection, "SELECT to_regclass('pg_temp.pgcompat_of_bouncer')"));
+    }
+
     public function testNextRequestKeepsThePlans(): void
     {
         $sql = "SELECT table_name FROM information_schema.tables WHERE table_name = 'eav_attribute'";
