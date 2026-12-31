@@ -66,33 +66,39 @@ class TableSql
      */
     public function createTable(Table $table): array
     {
-        $indexes = $this->indexes($table);
-        return [
-            'sql' => sprintf(
-                "CREATE TABLE IF NOT EXISTS %s (\n%s\n)",
-                PgIdentifier::quote($table->getName()),
-                implode(",\n", array_merge(
-                    $this->columnsAndForeignKeys($table),
-                    $indexes['inline']
-                ))
-            ),
-            'deferred' => $indexes['deferred'],
-        ];
+        return $this->create('CREATE TABLE IF NOT EXISTS', $table);
     }
 
     /**
      * Build CREATE TEMPORARY TABLE
      *
      * @param Table $table
-     * @return string
+     * @return array{sql: string, deferred: string[]}
      */
-    public function createTemporaryTable(Table $table): string
+    public function createTemporaryTable(Table $table): array
     {
-        return sprintf(
-            "CREATE TEMPORARY TABLE %s (\n%s\n)",
-            PgIdentifier::quote($table->getName()),
-            implode(",\n", $this->columnsAndForeignKeys($table))
-        );
+        return $this->create('CREATE TEMPORARY TABLE', $table);
+    }
+
+    /**
+     * Build a table and the statements that add its other indexes
+     *
+     * @param string $command
+     * @param Table $table
+     * @return array{sql: string, deferred: string[]}
+     */
+    private function create(string $command, Table $table): array
+    {
+        $indexes = $this->indexes($table);
+        return [
+            'sql' => sprintf(
+                "%s %s (\n%s\n)",
+                $command,
+                PgIdentifier::quote($table->getName()),
+                implode(",\n", array_merge($this->columnsAndForeignKeys($table), $indexes['inline']))
+            ),
+            'deferred' => $indexes['deferred'],
+        ];
     }
 
     /**

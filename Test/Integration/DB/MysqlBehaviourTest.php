@@ -513,6 +513,43 @@ class MysqlBehaviourTest extends TestCase
         $this->assertTrue($this->connection->isTableExists(self::TABLE));
     }
 
+    public function testATemporaryTableMadeAgainHasItsNewUniqueKey(): void
+    {
+        $table = 'pgcompat_behaviour_tmp';
+        $this->connection->createTemporaryTable($this->temporaryTable($table));
+        $this->connection->insertOnDuplicate($table, $this->codes('one'), ['qty']);
+        $this->connection->dropTemporaryTable($table);
+        $this->connection->createTemporaryTable(
+            $this->temporaryTable($table)
+                ->addIndex('PGCOMPAT_TMP_CODE', ['code'], ['type' => AdapterInterface::INDEX_TYPE_UNIQUE])
+                ->addIndex('PGCOMPAT_TMP_QTY', ['qty'])
+        );
+        try {
+            $this->connection->insertOnDuplicate($table, [['code' => 'one', 'qty' => 1]], ['qty']);
+            $this->connection->insertOnDuplicate($table, [['code' => 'one', 'qty' => 9]], ['qty']);
+            $rows = $this->connection->fetchPairs("SELECT code, qty FROM $table");
+            $this->assertSame(['one' => 9], array_map('intval', $rows));
+            $this->expectException(DuplicateException::class);
+            $this->connection->insert($table, ['code' => 'one', 'qty' => 2]);
+        } finally {
+            $this->connection->dropTemporaryTable($table);
+        }
+    }
+
+    public function testTheTableNameMayHaveItsSchemaBeforeIt(): void
+    {
+        $schema = $this->connection->fetchOne(
+            'SELECT table_schema FROM information_schema.tables WHERE table_name = ?',
+            [self::TABLE]
+        );
+        $table = [$schema, self::TABLE];
+        $this->connection->insertMultiple($table, $this->codes('one', 'two'));
+        $this->connection->insertOnDuplicate($table, [['code' => 'one', 'qty' => 9], ['code' => 'three', 'qty' => 3]], ['qty']);
+        $this->connection->insertArray($table, ['code', 'qty'], [['four', 4]]);
+        $this->assertSame(['one', 'two', 'three', 'four'], $this->column('code'));
+        $this->assertSame([9, 1, 3, 4], array_map('intval', $this->column('qty')));
+    }
+
     public function testDroppingAColumnKeepsTheRestOfTheIndex(): void
     {
         $this->connection->addIndex(self::TABLE, 'PGCOMPAT_BEHAVIOUR_TWO', ['qty', 'small']);
@@ -520,6 +557,14 @@ class MysqlBehaviourTest extends TestCase
         $this->connection->resetDdlCache(self::TABLE);
         $indexes = $this->connection->getIndexList(self::TABLE);
         $this->assertSame(['qty'], $indexes['PGCOMPAT_BEHAVIOUR_TWO']['COLUMNS_LIST']);
+    }
+
+    private function temporaryTable(string $name): Table
+    {
+        return $this->connection->newTable($name)
+            ->addColumn('id', Table::TYPE_INTEGER, null, ['identity' => true, 'nullable' => false, 'primary' => true])
+            ->addColumn('code', Table::TYPE_TEXT, 20, ['nullable' => true])
+            ->addColumn('qty', Table::TYPE_INTEGER, null, ['nullable' => true]);
     }
 
     private function codes(string ...$codes): array

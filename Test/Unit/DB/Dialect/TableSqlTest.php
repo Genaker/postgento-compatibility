@@ -55,4 +55,28 @@ class TableSqlTest extends TestCase
         $this->assertStringContainsString('PRIMARY KEY ("entity_id")', $built['sql']);
         $this->assertSame([], $built['deferred']);
     }
+
+    public function testATemporaryTableHasTheIndexesOfAnOrdinaryOne(): void
+    {
+        $names = new NameResolver();
+        $tableSql = new TableSql(new ColumnDefinitionBuilder(new TypeMapper()), new IndexDefinitionBuilder($names), $names);
+        $table = $this->createMock(Table::class);
+        $table->method('getName')->willReturn('tmp_example');
+        $table->method('getColumns')->willReturn([
+            ['COLUMN_NAME' => 'code', 'TYPE' => Table::TYPE_TEXT, 'LENGTH' => 20, 'NULLABLE' => true, 'PRIMARY' => false],
+            ['COLUMN_NAME' => 'qty', 'TYPE' => Table::TYPE_INTEGER, 'NULLABLE' => true, 'PRIMARY' => false],
+        ]);
+        $table->method('getIndexes')->willReturn([
+            ['INDEX_NAME' => 'TMP_CODE', 'TYPE' => 'unique', 'COLUMNS' => [['NAME' => 'code']]],
+            ['INDEX_NAME' => 'TMP_QTY', 'TYPE' => 'index', 'COLUMNS' => [['NAME' => 'qty']]],
+        ]);
+        $table->method('getForeignKeys')->willReturn([]);
+
+        $built = $tableSql->createTemporaryTable($table);
+
+        $this->assertStringStartsWith('CREATE TEMPORARY TABLE "tmp_example"', $built['sql']);
+        $this->assertStringContainsString('UNIQUE ("code")', $built['sql']);
+        $this->assertSame($tableSql->createTable($table)['deferred'], $built['deferred']);
+        $this->assertCount(1, $built['deferred']);
+    }
 }

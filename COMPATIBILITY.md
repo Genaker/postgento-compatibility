@@ -79,6 +79,8 @@ Problems we hit while running Magento on Postgres, and where each one is solved.
 | `ON UPDATE CURRENT_TIMESTAMP` | Does not exist | Triggers for each such column. As in MySQL, a date that the statement sets itself is kept: `OnUpdateTimestamp` |
 | `CURRENT_TIMESTAMP` is the time of the statement, without the fraction of a second | The time when the transaction started, rounded to the nearest second | `statement_timestamp()` cut to seconds: `TypeMapper::NOW` |
 | `DROP TEMPORARY TABLE` never touches a permanent table | `DROP TABLE` does, when there is no temporary one | The name is looked up only in `pg_temp`: `Postgres::dropTemporaryTable()` |
+| A temporary table has the indexes that it was declared with | They were left out, so `insertOnDuplicate()` added a second row | They are made with the table, and the remembered list of indexes is read again: `Postgres::createTemporaryTable()` |
+| The table name can be an array with the schema before it | `insertOnDuplicate()` and inserts of several rows failed | `Postgres::bareTableName()` |
 | A `NULL` id in an insert gets the next number | Error | Replaced with `DEFAULT`: `Postgres::insertOnDuplicate()` |
 | Dropping a column only removes it from an index over several columns | The whole index is dropped | The index is created again without the column: `Postgres::dropColumn()` |
 | `AUTO_INCREMENT` follows ids that were inserted by hand | The sequence does not move | Moved forward after the insert: `IdentitySynchronizer` |
