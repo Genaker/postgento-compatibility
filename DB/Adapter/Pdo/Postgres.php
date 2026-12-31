@@ -996,7 +996,13 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
      */
     public function createTemporaryTable(Table $table)
     {
-        return $this->query($this->tableSql->createTemporaryTable($table));
+        $built = $this->tableSql->createTemporaryTable($table);
+        $result = $this->query($built['sql']);
+        foreach ($built['deferred'] as $indexSql) {
+            $this->query($indexSql);
+        }
+        $this->resetDdlCache($table->getName(), $table->getSchema());
+        return $result;
     }
 
     /**
@@ -1047,6 +1053,7 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
     {
         // Core also calls this with names of permanent tables; pg_temp makes sure that only a temporary one goes.
         $this->query('DROP TABLE IF EXISTS pg_temp.' . $this->quoteIdentifier($this->bareTableName($tableName)));
+        $this->resetDdlCache($this->bareTableName($tableName), $schemaName);
         return true;
     }
 
@@ -1862,12 +1869,12 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
     /**
      * Build an insert of several rows
      *
-     * @param string $table
+     * @param string|array $table
      * @param array $rows
      * @param array $bind
      * @return string
      */
-    private function insertRowsSql(string $table, array $rows, array &$bind): string
+    private function insertRowsSql(string|array $table, array $rows, array &$bind): string
     {
         $describe = $this->describeTable($this->bareTableName($table));
         $values = [];
@@ -1923,7 +1930,7 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
         if (empty($fields)) {
             $fields = $cols;
         }
-        $conflict = $this->upsertBuilder->conflictTarget($this, $table, $cols, $given);
+        $conflict = $this->upsertBuilder->conflictTarget($this, $this->bareTableName($table), $cols, $given);
         $identity = array_filter($describe, static fn (array $column) => !empty($column['IDENTITY']));
         $hasNewIds = (bool) array_diff_key($identity, array_filter(reset($rows), static fn ($value) => $value !== null));
         // A row with its own id can be found by the id instead, see OtherUniqueKey, and then gets a new key.
@@ -1937,7 +1944,7 @@ class Postgres extends \Zend_Db_Adapter_Pdo_Pgsql implements AdapterInterface, S
                 $written[] = $field;
             }
         }
-        $keepOrder = $keyCanChange || $this->upsertBuilder->writesUniqueValue($this, $table, $written);
+        $keepOrder = $keyCanChange || $this->upsertBuilder->writesUniqueValue($this, $this->bareTableName($table), $written);
         $insertSql = $this->insertRowsSql(
             $table,
             $keepOrder ? $rows : $this->upsertBuilder->inKeyOrder($rows, $conflict, $hasNewIds),
